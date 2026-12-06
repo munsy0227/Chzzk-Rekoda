@@ -606,6 +606,19 @@ class DeliveryTests(unittest.TestCase):
                                                (self.cdn.url("backup"), True)])),
                          INITIALIZATION + b"".join(MEDIA))
 
+    def test_streamed_http_errors_close_without_waiting_for_garbage_collection(self):
+        responses = []
+        self.session.http.hooks["response"].append(lambda response, **kw: responses.append(response))
+        reader = continuity.ChzzkContinuityReader(self.stream())
+        self.addCleanup(reader.writer.close)
+        url = self.cdn.url("primary").replace("list.m3u8", "0.m4v")
+        for status in (403, 410, 503):
+            self.cdn.statuses["/primary/1080p/0.m4v"] = status
+            with self.assertRaises(continuity.Unavailable) as caught:
+                reader.writer.http_bytes(url)
+            self.assertEqual(caught.exception.status, status)
+            self.assertTrue(responses[-1].raw.closed)
+
     def test_trickling_body_obeys_download_deadline(self):
         self.cdn.playlist("primary")
         path = '/primary/1080p/0.m4v'
@@ -1142,6 +1155,18 @@ class LLHLSTests(unittest.TestCase):
         target = source.locate(source.primary.playlist.segments[0], source.primary)
         self.assertFalse(list(source.alternatives(target)))
 
+    def test_discontinuity_sequence_includes_current_boundary_after_sliding(self):
+        self.cdn.playlist("primary", discontinuity=2)
+        key = "/primary/1080p/list.m3u8"
+        self.cdn.assets[key] = self.cdn.assets[key].replace(
+            b"#EXT-X-MEDIA-SEQUENCE:0",
+            b"#EXT-X-MEDIA-SEQUENCE:900\n#EXT-X-DISCONTINUITY-SEQUENCE:7")
+        source = self.stream().continuity
+        source.discover()
+        manifest = source.primary
+        self.assertEqual([source.locate(s, manifest).discontinuity_id
+                          for s in manifest.playlist.segments], [7, 7, 8, 8])
+
     def test_korean_history_precedes_akamai_media(self):
         self.cdn.playlist("primary")
         self.cdn.playlist("history")
@@ -1182,6 +1207,26 @@ class LLHLSTests(unittest.TestCase):
             self.assertEqual(self.read(self.stream(paths)), INITIALIZATION + b"".join(MEDIA))
             self.assertLess(time.monotonic() - before, 0.35)
         self.assertGreater(self.cdn.hits['/akamai/1080p/1.m4v'], 0)
+
+    def test_retained_history_does_not_take_both_recovery_slots(self):
+        for prefix in ("primary", "history", "akamai"):
+            self.cdn.playlist(prefix)
+        self.cdn.statuses["/primary/1080p/1.m4v"] = 503
+        self.cdn.delays["/history/1080p/1.m4v"] = 0.8
+        paths = [continuity.SourcePath(self.cdn.url("primary"), cdn="korean"),
+                 continuity.SourcePath(self.cdn.url("history"), True, cdn="korean"),
+                 continuity.SourcePath(self.cdn.url("akamai"), cdn="akamai")]
+        stream = self.stream(paths)
+        source = stream.continuity
+        source.discover()
+        reader = continuity.ChzzkContinuityReader(stream)
+        self.addCleanup(reader.writer.close)
+        target = source.locate(source.primary.playlist.segments[1], source.primary)
+        with patch.object(continuity, "HISTORY_BUDGET", 0.05):
+            result = reader.writer._fetch(target)
+        self.assertEqual(result.media, MEDIA[1])
+        self.assertEqual(result.located.manifest.cdn, "akamai")
+        self.assertEqual(self.cdn.hits["/history/1080p/1.m4v"], 1)
 
     def test_akamai_only_source_keeps_recording(self):
         groups = self.cdn.ll_playlist("primary")
@@ -1310,6 +1355,51 @@ class LLHLSTests(unittest.TestCase):
         self.assertEqual(events[-1]["mode"], "hls")
         self.assertEqual(self.cdn.hits["/expired/master.m3u8"], 2)
         self.assertEqual(self.cdn.hits["/expired/1080p-hevc/3.m4v"], 1)
+
+    def test_standby_refresh_bypasses_cached_playlist_after_media_403(self):
+        for prefix in ("primary", "akamai", "renewed"):
+            self.cdn.playlist(prefix)
+        primary = continuity.SourcePath(self.cdn.url("primary"), cdn="korean")
+        backup = continuity.SourcePath(self.cdn.url("akamai"), cdn="akamai", probe=True)
+        stream = self.stream([primary, backup])
+        stream.continuity.discover()
+        self.cdn.statuses["/akamai/1080p/3.m4v"] = 403
+
+        def refresh():
+            key = "/akamai/1080p/list.m3u8"
+            self.cdn.assets[key] = self.cdn.assets[key].replace(b"3.m4v", b"/renewed/1080p/3.m4v")
+            return 1, [primary, backup]
+
+        stream.continuity.provider = refresh
+        reader = continuity.ChzzkContinuityReader(stream)
+        self.addCleanup(reader.writer.close)
+        reader.writer.prepare_standby()
+        reader.writer.standby_future.result(timeout=2)
+        self.assertEqual(self.events()[-1]["state"], "ready")
+        self.assertEqual(self.cdn.hits["/akamai/1080p/3.m4v"], 1)
+        self.assertEqual(self.cdn.hits["/renewed/1080p/3.m4v"], 1)
+
+    def test_standby_retries_failure_and_rechecks_replaced_path_only(self):
+        for prefix in ("primary", "akamai", "renewed"):
+            self.cdn.playlist(prefix)
+        primary = continuity.SourcePath(self.cdn.url("primary"), cdn="korean")
+        backup = continuity.SourcePath(self.cdn.url("akamai"), cdn="akamai", probe=True)
+        renewed = continuity.SourcePath(self.cdn.url("renewed"), cdn="akamai", probe=True)
+        stream = self.stream([primary, backup])
+        reader = continuity.ChzzkContinuityReader(stream)
+        self.addCleanup(reader.writer.close)
+        failure = "/akamai/1080p/list.m3u8"
+        self.cdn.statuses[failure] = 503
+        for path in (backup, backup, backup, renewed):
+            stream.continuity.provider = lambda: (1, [primary, path])
+            stream.continuity.discover(force=True)
+            reader.writer.prepare_standby()
+            reader.writer.standby_future.result(timeout=2)
+            self.cdn.statuses.pop(failure, None)
+        self.assertEqual([e["state"] for e in self.events() if e["kind"] == "source"],
+                         ["selected", "unavailable", "ready", "ready"])
+        self.assertEqual(self.cdn.hits["/akamai/1080p/3.m4v"], 1)
+        self.assertEqual(self.cdn.hits["/renewed/1080p/3.m4v"], 1)
 
     def test_initially_absent_standby_can_appear_after_refresh(self):
         self.cdn.playlist("primary")
@@ -1454,6 +1544,18 @@ class BufferStorageTests(unittest.TestCase):
     def metadata(self, number=0):
         return dict(at=(START + timedelta(seconds=4 * number)).isoformat(), duration=4,
                     number=number, discontinuity=False, discontinuity_id=0, cdn='korean', mode='hls')
+
+    def test_buffer_digest_and_readback_preserve_ts_and_mp4_boundaries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            buffer = MediaBuffer(directory, 1, '1080p')
+            for init, media in ((b'', b'\x47' + bytes(187)), (INITIALIZATION, MEDIA[0])):
+                row = buffer.store(self.metadata(), init, media)
+                self.assertEqual(row['sha256'], hashlib.sha256(init + media).hexdigest())
+                self.assertEqual(buffer.load(row), (init, media))
+                payload = Path(directory) / (row['key'] + '.bin')
+                payload.write_bytes(bytes(row['size']))
+                with self.assertRaises(ValueError):
+                    buffer.load(row)
 
     def test_byte_and_time_limits_keep_earliest_media_and_count_metadata(self):
         with tempfile.TemporaryDirectory() as directory:

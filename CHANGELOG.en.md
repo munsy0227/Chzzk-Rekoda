@@ -6,6 +6,10 @@ Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under 
 
 ## 2026-12-06
 
+### More reliable multi-channel recording and recovery
+
+The recorder avoids duplicate requests for the same historical segment, rechecks failed or replaced Akamai paths, and fetches fresh playlists after renewing authorization. It closes HTTP error responses immediately and limits how long it waits to send or cancel Rust live checks. Buffering requires fewer copies, and totaling split file sizes costs less CPU time. Accelerated tests covered up to 50 synthetic channels. Long-running live broadcasts still need verification.
+
 ### Refresh the Akamai standby path
 
 The recorder now checks Akamai when CHZZK assigns an additional Korean CDN host. On HTTP 401 or 403 during standby setup, it refreshes stream metadata and retries once. With Korean segment failures simulated locally on a live stream, both HEVC and H.264 recovered with byte-identical segments.

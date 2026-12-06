@@ -13,6 +13,8 @@ Rust 검사와 녹화 복구 경로는 2026-12-06에 확인했다. 작업 전에
 
 ## 현재 코드 구조
 
+- `hls_continuity.py`는 현재 목록과 보관 목록에 겹치는 동일 복구 후보를 한 번만 요청한다. Akamai 점검은 실패하거나 성공한 주소가 교체되면 다음 정기 갱신에 다시 시도한다. 인증 오류 후 같은 주소도 재생목록 캐시를 우회한다. 미디어 HTTP 오류는 응답을 즉시 닫고, `native_backend.py`는 조회 프로세스에 요청을 쓰는 시간도 제한한다. [다중 채널 검증과 Ponytail 리뷰](worklogs/2026-12-06-multichannel-review.md)를 참고한다.
+
 - 선택형 Rust 기능은 `native/`의 `chzzk-native` 실행 파일과 `native_backend.py`로 연결한다. `cargo build --release --locked --manifest-path native/Cargo.toml` 후 `native/target/release` 또는 `native/bin`에서 자동 발견한다. `manage_recording_tasks()`는 DoH resolver가 없을 때만 자식 하나를 공유하고, Python이 만든 헤더를 비공개 stdin/stdout JSONL로 전달해 live-detail HTTP 조회를 수행한다. 스케줄·회원 권한 검사·Streamlink/FFmpeg 녹화와 복구는 기존 Python에 남는다. helper 부재·프로토콜 실패는 Python 대체, 정상 HTTP/네트워크 실패 응답은 같은 poll에서 중복 요청하지 않는다.
 - TS·fMP4 조각 검사는 `native/media/`의 PyO3 확장이 담당한다. Rust 선택 시 설치기가 `uv run python scripts/install_rust.py --build-media`와 같은 빌드 경로로 API 1 확장을 검증해 `native/bin`에 설치한다. `native/.disabled`가 있거나 확장이 미설치·비호환이면 `hls_continuity.py`의 Python 검사로 돌아간다. 조각 자체의 검증 실패는 `invalid_media`로 처리한다. 실행 파일만 빌드하는 Cargo 명령으로는 이 확장이 설치되지 않는다.
 - 과거 구간과 동일 방송 재개는 해상도가 같아도 `1080p-hevc`와 `1080p`를 구분한다. 마스터의 경로와 알려진 AVC·HEVC 코덱 선언을 대조하고, 재개 시 체크포인트에 맞는 변형만 기본 화질 이름으로 노출한다. `_alt`는 목록 순서에 따른 이름이다. [검증 및 실방송 기록](worklogs/2026-12-06-rust-media-recovery.md)을 참고한다.

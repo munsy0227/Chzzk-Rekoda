@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from bisect import bisect_right
 from collections import OrderedDict
 from concurrent.futures import CancelledError, ThreadPoolExecutor, TimeoutError
 from dataclasses import dataclass, field
@@ -191,6 +192,7 @@ class ChzzkM3U8Parser(M3U8Parser):
     def parse_server_control(self, value):
         self.m3u8.can_block_reload = self.parse_attributes(value).get("CAN-BLOCK-RELOAD") == "YES"
 
+    # Streamlink 8.6.2 registers the misspelled DISCONTINUTY-SEQUENCE.
     @parse_tag("EXT-X-DISCONTINUITY-SEQUENCE")
     def parse_discontinuity_sequence(self, value):
         self.m3u8.discontinuity_sequence = int(value)
@@ -211,6 +213,7 @@ class ChzzkM3U8Parser(M3U8Parser):
         first = playlist.media_sequence or 0
         playlist.part_groups = {first + i: parts for i, parts in playlist.part_groups.items()}
         playlist.trailing_parts = tuple(self.parts)
+        playlist.discontinuities = [s.num for s in playlist.segments if s.discontinuity]
         return playlist
 
 
@@ -575,9 +578,9 @@ class ContinuitySource:
                     raise BroadcastChanged("Broadcast changed")
                 self.paths = [source_path(p) for p in paths]
 
-    def resolve(self, path, *, refresh_auth=True):
+    def resolve(self, path, *, refresh_auth=True, force=False):
         manifest = self.add(path.url, path.history, path.mode, path.cdn, path.probe)
-        playlist = self.playlist(manifest, refresh_auth=refresh_auth)
+        playlist = self.playlist(manifest, force=force, refresh_auth=refresh_auth)
         # playlist() follows a master, storing the parsed variant in the pool.
         if playlist.uri != manifest.url:
             manifest = self.add(playlist.uri, path.history, path.mode, path.cdn, path.probe)
@@ -619,11 +622,11 @@ class ContinuitySource:
             if group == "akamai" and path.cdn != "akamai":
                 continue
             try:
-                manifest, _ = self.resolve(path)
+                manifest, playlist = self.resolve(path, force=refresh)
                 if id(manifest) in seen:
                     continue
                 seen.add(id(manifest))
-                result.append((manifest, self.playlist(manifest, force=refresh)))
+                result.append((manifest, playlist))
             except Unavailable:
                 continue
         result.extend(self.retained_candidates(group))
@@ -668,7 +671,7 @@ class ContinuitySource:
         parts = getattr(playlist, "part_groups", {}).get(segment.num, ())
         sequence = getattr(playlist, "discontinuity_sequence", None)
         if sequence is not None:
-            sequence += sum(s.discontinuity for s in playlist.segments if s.num <= segment.num)
+            sequence += bisect_right(playlist.discontinuities, segment.num)
         return LocatedSegment(copy.deepcopy(segment), manifest, self.live_id, self.rendition,
                               copy.deepcopy(parts), sequence)
 
@@ -695,12 +698,15 @@ class ContinuitySource:
 
     def alternatives(self, target, refresh=False, group=None):
         candidates = self.candidates(refresh, group)
+        # A retained copy of a current segment must not occupy a second request slot.
+        seen = []
         for manifest, playlist in candidates:
             for segment in playlist.segments:
                 located = self.locate(segment, manifest, playlist)
                 if ((segment.uri != target.uri or manifest.mode != target.manifest.mode)
                         and self.in_history_window(manifest, playlist, segment)
-                        and self.matches(target, located)):
+                        and self.matches(target, located) and located not in seen):
+                    seen.append(located)
                     yield located
 
     def between(self, previous, following, refresh=False, candidates=None):
@@ -1174,7 +1180,8 @@ class ChzzkContinuityWriter(HLSStreamWriter):
         raise Unavailable("Stopped")
 
     def prepare_standby(self):
-        if self.standby_future is not None:
+        previous = self.standby_future
+        if previous is not None and not previous.done():
             return
         source = self.source
         first = self.selected_source is None
@@ -1188,9 +1195,12 @@ class ChzzkContinuityWriter(HLSStreamWriter):
 
         pending = paths()
         if not pending:
-            # Leave the slot open for the next scheduled API refresh.
-            if first:
+            self.standby_future = None
+            if first or previous is not None:
                 source.emit("source", cdn="akamai", mode="hls", state="absent")
+            return
+        if (previous is not None and not previous.cancelled()
+                and previous.exception() is None and previous.result() in pending):
             return
 
         def prepare(pending):
@@ -1200,7 +1210,7 @@ class ChzzkContinuityWriter(HLSStreamWriter):
             while pending and not (source.stop.is_set() or source.ended or source.changed):
                 path = pending.pop(0)
                 try:
-                    manifest, playlist = source.resolve(path, refresh_auth=False)
+                    manifest, playlist = source.resolve(path, refresh_auth=False, force=refreshed)
                     mode = self._check_standby(manifest, playlist)
                 except (StreamError, ValueError) as error:
                     if not refreshed and getattr(error, "status", None) in (401, 403):
@@ -1219,7 +1229,7 @@ class ChzzkContinuityWriter(HLSStreamWriter):
                 if not (source.stop.is_set() or source.ended or source.changed):
                     source.emit("source", cdn="akamai", mode=mode, state="ready",
                                 independent_cdn=manifest.cdn != source.primary.cdn)
-                return
+                return path
             if not (source.stop.is_set() or source.ended or source.changed):
                 source.emit("source", cdn="akamai", mode=path.mode, state="unavailable")
 
@@ -1365,6 +1375,8 @@ class ChzzkContinuityWriter(HLSStreamWriter):
         if self.source.stop.is_set():
             raise Unavailable("Stopped")
         params = self.source.request_params()
+        # Check status inside the context so streamed error responses close immediately.
+        params["raise_for_status"] = False
         headers = dict(params.pop("headers", {}))
         if byterange:
             if byterange.offset is None:
@@ -1377,6 +1389,7 @@ class ChzzkContinuityWriter(HLSStreamWriter):
                 uri, headers=headers, stream=True, timeout=(min(5, budget), min(2, budget)),
                 retries=0, exception=StreamError, **params,
             ) as response:
+                response.raise_for_status()
                 if byterange and response.status_code != 206:
                     raise Unavailable("Byte range not honored", category="truncated")
                 data = bytearray()
@@ -1395,16 +1408,13 @@ class ChzzkContinuityWriter(HLSStreamWriter):
                 if byterange and len(data) != byterange.range:
                     raise Unavailable("Incomplete byte range", category="truncated")
                 return bytes(data)
+        except Unavailable:
+            raise
         except Exception as error:
-            status = getattr(getattr(error, "err", error), "response", None)
-            if status is not None and status.status_code in (401, 403):
-                raise Unavailable("token", status.status_code, "http") from None
-            if status is not None:
-                raise Unavailable("http", status.status_code, "http") from None
-            if isinstance(error, Unavailable):
-                raise
-            if isinstance(error, (BroadcastEnded, BroadcastChanged)):
-                raise
+            response = getattr(getattr(error, "err", error), "response", None)
+            if response is not None:
+                status = response.status_code
+                raise Unavailable("token" if status in (401, 403) else "http", status, "http") from None
             raise Unavailable("Media request failed", category=failure_category(error)) from None
 
     def decrypt(self, data, key, number):
@@ -1460,7 +1470,7 @@ class ChzzkContinuityWriter(HLSStreamWriter):
                     # Whole-segment fallback discards every partial byte.
             if media is None:
                 media = self.decrypt(self.http_bytes(located.uri, located.byterange), located.key, located.num)
-            validate_media(media)
+                validate_media(media)
             if not initialization and media[0] != 0x47:
                 raise Unavailable("Missing fragment initialization", category="initialization")
             mode = "llhls" if used_parts else "hls"

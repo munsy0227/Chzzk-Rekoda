@@ -138,14 +138,17 @@ class NativeLiveClient:
         if headers is not None:
             request["headers"] = headers
         try:
-            await self._send(request)
-            return await asyncio.wait_for(asyncio.shield(future), timeout)
+            # A stalled helper can block stdin before we ever wait for a reply.
+            async with asyncio.timeout(timeout):
+                await self._send(request)
+                return await asyncio.shield(future)
         except asyncio.CancelledError:
             try:
-                await asyncio.shield(self._send({
-                    "version": 1, "id": request_id, "op": "cancel",
-                    "channel_id": channel_id,
-                }))
+                async with asyncio.timeout(min(timeout, _HELLO_TIMEOUT)):
+                    await self._send({
+                        "version": 1, "id": request_id, "op": "cancel",
+                        "channel_id": channel_id,
+                    })
             except (TimeoutError, OSError, ValueError):
                 await self._disable()
             raise

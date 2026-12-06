@@ -24,6 +24,15 @@ from test_hls_continuity import CDN, INITIALIZATION, MEDIA, START
 
 
 class StopControlTests(unittest.IsolatedAsyncioTestCase):
+    def test_progress_counts_only_matching_segments_even_after_index_999(self):
+        with tempfile.TemporaryDirectory() as directory:
+            template = "[test]+%03d.ts.part"
+            progress = dict(segment_template=template, output_dir=directory)
+            for name in ("[test]+001.ts.part", "[test]+1000.ts.part", "[test]+002.ts", "other"):
+                (Path(directory) / name).write_bytes(b"test")
+            self.assertEqual(recorder.recording_output_size(progress), 8)
+        self.assertEqual(recorder.recording_output_size(progress), 0)
+
     async def test_stop_file_is_private_fresh_idempotent_and_cleaned(self):
         sandbox = recorder.RecordingProcessSandbox('fixture', 'test')
         old = sandbox.stop_file
