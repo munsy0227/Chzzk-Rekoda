@@ -6,6 +6,10 @@ Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under 
 
 ## 2026-12-06
 
+### Refresh the Akamai standby path
+
+The recorder now checks Akamai when CHZZK assigns an additional Korean CDN host. On HTTP 401 or 403 during standby setup, it refreshes stream metadata and retries once. With Korean segment failures simulated locally on a live stream, both HEVC and H.264 recovered with byte-identical segments.
+
 ### Preserve the recording codec on resume and optionally validate fragments in Rust
 
 History recovery and resume now check the rendition path and advertised codec to avoid mixing HEVC and H.264 at the same resolution. Resuming uses the saved rendition even when labels such as `1080p60_alt` change with playlist order. Rust setup also builds the TS and fMP4 validator, with Python available if the extension cannot run. Raw benchmark runs stay local while summaries and reproduction tools remain tracked. Linux tests covered recovery and live recording with both codecs. Windows and macOS runs are pending.

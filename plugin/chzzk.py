@@ -121,7 +121,8 @@ def source_paths(media):
     for path in list(paths):
         parsed = urlparse(path.url)
         if (not path.history and path.cdn == "korean" and parsed.scheme == "https"
-                and parsed.hostname in {"nvelop-livecloud.pstatic.net", "livecloud.pstatic.net"}
+                and parsed.hostname in {"nvelop-livecloud.pstatic.net", "livecloud.pstatic.net",
+                                        "ex-nlive-streaming.navercdn.com"}
                 and parsed.username is None and parsed.port in (None, 443)):
             url = parsed._replace(netloc="livecloud.akamaized.net").geturl()
             if not any(p.url == url and p.mode == path.mode for p in paths):

@@ -433,7 +433,7 @@ class ContinuitySource:
                   buffered_bytes=buffer.used if buffer else 0,
                   **({'buffer_reason': buffer_reason} if buffer_reason is not None else {}))
 
-    def report_failure(self, stage, role, error, located=None):
+    def report_failure(self, stage, role, error, located=None, *, manifest=None):
         """Bounded, URL-free diagnostics; never serialize request exceptions."""
         if self.stop.is_set() or isinstance(error, (BroadcastEnded, BroadcastChanged)):
             return
@@ -441,7 +441,11 @@ class ContinuitySource:
         category = getattr(error, "category", failure_category(error))
         sequence = located.num if located is not None else None
         at = timestamp(located.date) if located is not None else None
-        key = (stage, role, category, status, sequence, at)
+        context = {}
+        if manifest is not None:
+            context = dict(cdn=manifest.cdn, mode=manifest.mode,
+                           playlist="variant" if quality_from_url(manifest.url) else "entry")
+        key = (stage, role, category, status, sequence, at, *context.values())
         with self.diagnostic_lock:
             if key in self.diagnostics:
                 return
@@ -449,7 +453,7 @@ class ContinuitySource:
             while len(self.diagnostics) > 128:
                 self.diagnostics.popitem(last=False)
         self.emit("diagnostic", stage=stage, role=role, category=category,
-                  status=status, sequence=sequence, at=at)
+                  status=status, sequence=sequence, at=at, **context)
 
     def add(self, url, history, mode="hls", cdn=None, probe=False):
         parsed = urlparse(url)
@@ -474,7 +478,7 @@ class ContinuitySource:
             params.pop(name, None)
         return params
 
-    def playlist(self, manifest, force=False, blocking=False):
+    def playlist(self, manifest, force=False, blocking=False, *, refresh_auth=True):
         with manifest.lock:
             if (not force and manifest.playlist is not None
                     and time.monotonic() - manifest.loaded_at < 2):
@@ -482,6 +486,7 @@ class ContinuitySource:
             if self.stop.is_set():
                 raise Unavailable("Stopped")
             started = time.monotonic()
+            child = None
             try:
                 url = manifest.url
                 previous = manifest.playlist
@@ -508,7 +513,7 @@ class ContinuitySource:
                     if not matches:
                         raise Unavailable("Rendition unavailable")
                     child = self.add(matches[0].uri, manifest.history, manifest.mode, manifest.cdn, manifest.probe)
-                    return self.playlist(child, force)
+                    return self.playlist(child, force, refresh_auth=refresh_auth)
                 if playlist.iframes_only or not playlist.segments:
                     raise Unavailable("No complete segments")
                 # Direct media lists bypass master selection entirely.
@@ -524,6 +529,9 @@ class ContinuitySource:
                     self.recovery_snapshot('waiting', manifest=manifest)
                 return playlist
             except (StreamError, ValueError) as error:
+                if child is not None:
+                    # The variant already reported its own error.
+                    raise
                 # Do not include signed URLs embedded in requests exceptions.
                 response = getattr(getattr(error, "err", error), "response", None)
                 status = getattr(response, "status_code", None)
@@ -533,8 +541,9 @@ class ContinuitySource:
                     time.monotonic() - started, failure.category, timestamp(datetime.now(timezone.utc)))
                 if self.recovering:
                     self.recovery_snapshot('waiting', manifest=manifest)
-                self.report_failure("manifest", "history" if manifest.history else "current", failure)
-                if status in (401, 403):
+                self.report_failure("manifest", "history" if manifest.history else "current",
+                                    failure, manifest=manifest)
+                if refresh_auth and status in (401, 403):
                     # Refresh metadata only. Resolving manifests recursively
                     # on a persistent 403 would recurse without a deadline.
                     self.refresh(force=True)
@@ -566,9 +575,9 @@ class ContinuitySource:
                     raise BroadcastChanged("Broadcast changed")
                 self.paths = [source_path(p) for p in paths]
 
-    def resolve(self, path):
+    def resolve(self, path, *, refresh_auth=True):
         manifest = self.add(path.url, path.history, path.mode, path.cdn, path.probe)
-        playlist = self.playlist(manifest)
+        playlist = self.playlist(manifest, refresh_auth=refresh_auth)
         # playlist() follows a master, storing the parsed variant in the pool.
         if playlist.uri != manifest.url:
             manifest = self.add(playlist.uri, path.history, path.mode, path.cdn, path.probe)
@@ -752,6 +761,7 @@ class ChzzkContinuityWorker(HLSStreamWorker):
                     source.discover()
                 if time.monotonic() - source.last_refresh >= API_REFRESH_INTERVAL:
                     source.discover()
+                    self.writer.prepare_standby()
                 if last is not None:
                     for saved in self.writer.buffered_segments():
                         if last.end and saved.date >= last.end - timedelta(seconds=TIME_TOLERANCE):
@@ -1127,66 +1137,93 @@ class ChzzkContinuityWriter(HLSStreamWriter):
             return [target] + [s for s in available if s.date > target.date]
         return []
 
+    def _check_standby(self, manifest, playlist):
+        source = self.source
+        if manifest.probe:
+            # Wait for the primary without reserving its media request slot.
+            limit = time.monotonic() + HISTORY_BUDGET
+            while source.primary.playlist is None and time.monotonic() < limit:
+                if source.stop.wait(0.05):
+                    raise Unavailable("Stopped")
+            primary = source.primary
+            ordinary = primary.playlist
+            if not ordinary:
+                raise Unavailable("Primary playlist unavailable")
+            targets = [source.locate(s, primary, ordinary) for s in ordinary.segments]
+            for segment in reversed(playlist.segments):
+                candidate = source.locate(segment, manifest, playlist)
+                target = next((s for s in targets if source.matches(s, candidate)), None)
+                if target is not None:
+                    break
+            else:
+                raise Unavailable("Probe interval unavailable")
+            if cdn_from_url(candidate.uri) == "korean":
+                raise Unavailable("Probe points back to the primary CDN")
+        while not source.stop.is_set():
+            if not self.request_slots.acquire(timeout=0.1):
+                continue
+            try:
+                if manifest.probe:
+                    result = self.download(candidate, target)
+                    manifest.validated = True
+                    return result.mode
+                self.load_map(source.locate(playlist.segments[-1], manifest, playlist))
+                return manifest.mode
+            finally:
+                self.request_slots.release()
+        raise Unavailable("Stopped")
+
     def prepare_standby(self):
         if self.standby_future is not None:
             return
-        self.source.emit("source", cdn=self.source.primary.cdn,
-                         mode=self.source.primary.mode, state="selected")
-        self.selected_source = (self.source.primary.cdn, self.source.primary.mode)
+        source = self.source
+        first = self.selected_source is None
+        if first:
+            source.emit("source", cdn=source.primary.cdn, mode=source.primary.mode, state="selected")
+            self.selected_source = (source.primary.cdn, source.primary.mode)
 
-        def prepare():
-            if not any(p.cdn == "akamai" for p in self.source.paths):
-                self.source.emit("source", cdn="akamai", mode="hls", state="absent")
-                return
-            try:
-                candidates = self.source.candidates(group="akamai")
-                for manifest, playlist in candidates:
-                    if not playlist.segments:
-                        continue
-                    try:
-                        while not self.source.stop.is_set():
-                            if self.request_slots.acquire(timeout=0.1):
-                                break
-                        else:
-                            return
+        def paths():
+            return sorted((p for p in source.paths if p.cdn == "akamai" and not p.history),
+                          key=lambda p: p.priority)
+
+        pending = paths()
+        if not pending:
+            # Leave the slot open for the next scheduled API refresh.
+            if first:
+                source.emit("source", cdn="akamai", mode="hls", state="absent")
+            return
+
+        def prepare(pending):
+            # Only a current, freshly resolved path can establish standby readiness.
+            # Recovery can still use historical and buffered candidates separately.
+            refreshed = False
+            while pending and not (source.stop.is_set() or source.ended or source.changed):
+                path = pending.pop(0)
+                try:
+                    manifest, playlist = source.resolve(path, refresh_auth=False)
+                    mode = self._check_standby(manifest, playlist)
+                except (StreamError, ValueError) as error:
+                    if not refreshed and getattr(error, "status", None) in (401, 403):
+                        # A snapshot taken before refresh contains the rejected
+                        # signed URLs. Restart once, even if the API returned the
+                        # same master: its child playlist may have changed.
+                        refreshed = True
                         try:
-                            if manifest.probe:
-                                # The hostname substitution is only a probe.
-                                # Verify a common dated interval and init/media
-                                # before announcing it as a usable standby.
-                                limit = time.monotonic() + HISTORY_BUDGET
-                                while (self.source.primary.playlist is None
-                                       and not self.source.stop.is_set()
-                                       and time.monotonic() < limit):
-                                    self.source.stop.wait(0.05)
-                                primary = self.source.primary
-                                ordinary = primary.playlist
-                                pair = next(((self.source.locate(b, manifest, playlist), self.source.locate(a, primary, ordinary))
-                                             for b in reversed(playlist.segments)
-                                             for a in ordinary.segments
-                                             if self.source.matches(self.source.locate(a, primary, ordinary),
-                                                                    self.source.locate(b, manifest, playlist))), None) if ordinary else None
-                                if pair is None:
-                                    raise Unavailable("Probe interval unavailable")
-                                self.download(*pair)
-                                manifest.validated = True
-                            else:
-                                self.load_map(self.source.locate(playlist.segments[-1], manifest, playlist))
-                        finally:
-                            self.request_slots.release()
-                    except Unavailable:
-                        continue
-                    if self.source.stop.is_set():
-                        return
-                    self.source.emit("source", cdn="akamai", mode=manifest.mode, state="ready",
-                                     independent_cdn=manifest.cdn != self.source.primary.cdn)
-                    return
-            except (StreamError, ValueError):
-                pass
-            if not self.source.stop.is_set():
-                self.source.emit("source", cdn="akamai", mode="hls", state="unavailable")
+                            source.refresh(force=True)
+                        except (StreamError, ValueError):
+                            continue
+                        pending = paths()
+                        if path in pending and source.stop.wait(0.25):
+                            return
+                    continue
+                if not (source.stop.is_set() or source.ended or source.changed):
+                    source.emit("source", cdn="akamai", mode=mode, state="ready",
+                                independent_cdn=manifest.cdn != source.primary.cdn)
+                return
+            if not (source.stop.is_set() or source.ended or source.changed):
+                source.emit("source", cdn="akamai", mode=path.mode, state="unavailable")
 
-        self.standby_future = self.lookups.submit(prepare)
+        self.standby_future = self.lookups.submit(prepare, pending)
 
     @staticmethod
     def part_key(number, part):

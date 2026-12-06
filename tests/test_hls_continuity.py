@@ -951,12 +951,12 @@ class DeliveryTests(unittest.TestCase):
         original = stream.continuity.playlist
         failures = []
 
-        def playlist(manifest, force=False, blocking=False):
+        def playlist(manifest, force=False, blocking=False, **kwargs):
             if blocking and not failures:
                 failures.append(True)
                 self.cdn.playlist("primary")
                 raise continuity.Unavailable("temporary", category="network")
-            return original(manifest, force, blocking)
+            return original(manifest, force, blocking, **kwargs)
 
         # A live playlist normally polls every two seconds, so allow a retry.
         with patch.object(stream.continuity, "playlist", playlist), \
@@ -1255,6 +1255,79 @@ class LLHLSTests(unittest.TestCase):
         self.assertFalse(any(e["kind"] == "source" and e.get("state") == "ready" for e in self.events()))
         self.assertTrue(any(e["kind"] == "source" and e.get("state") == "unavailable" for e in self.events()))
 
+    def hevc_standby(self, denied, renewed, *, transient=False):
+        rendition = "1080p-hevc"
+        variants = [("1080p", "avc1.64002a"), (rendition, "hvc1.1.2.L123.90")]
+        self.cdn.playlist("primary", rendition=rendition)
+        primary = continuity.SourcePath(self.cdn.url("primary", rendition), cdn="korean")
+
+        def standby(prefix):
+            self.cdn.playlist(prefix, rendition=rendition)
+            url = self.cdn.master(prefix, variants) + "?signature=secret"
+            return continuity.SourcePath(url, mode="llhls", cdn="akamai", probe=True)
+
+        old = standby("expired")
+        new = standby("renewed") if renewed else old
+        self.cdn.statuses[denied] = 403
+        stream = ChzzkHLSStream(self.session, primary.url, "test", live_id=1,
+                                source_paths=[primary, old])
+        source = stream.continuity
+        source.discover()
+        reader = continuity.ChzzkContinuityReader(stream)
+        self.addCleanup(reader.writer.close)
+        def snapshot():
+            if transient:
+                self.cdn.statuses.pop(denied)
+            return 1, [primary, new]
+
+        with patch.object(source, "provider", side_effect=snapshot) as refresh:
+            reader.writer.prepare_standby()
+            reader.writer.standby_future.result(timeout=3)
+            refresh.assert_called_once()
+        self.assertEqual(source.primary.url, primary.url)
+        self.assertNotIn("secret", self.stderr.getvalue())
+        return self.events()
+
+    def test_hevc_standby_uses_refreshed_paths_after_variant_403(self):
+        events = self.hevc_standby("/expired/1080p-hevc/list.m3u8", renewed=True)
+        self.assertEqual(events[-1]["state"], "ready")
+        self.assertEqual(self.cdn.hits["/renewed/1080p-hevc/3.m4v"], 1)
+        self.assertFalse(any("/1080p/" in url for url in self.cdn.queries))
+        failures = [e for e in events if e["kind"] == "diagnostic"]
+        self.assertEqual([(e["cdn"], e["mode"], e["playlist"], e["status"]) for e in failures],
+                         [("akamai", "llhls", "variant", 403)])
+
+    def test_hevc_standby_persistent_master_403_is_bounded(self):
+        events = self.hevc_standby("/expired/master.m3u8", renewed=False)
+        self.assertEqual(events[-1]["state"], "unavailable")
+        self.assertEqual(events[-1]["mode"], "llhls")
+        self.assertEqual(self.cdn.hits["/expired/master.m3u8"], 2)
+        self.assertEqual([e["playlist"] for e in events if e["kind"] == "diagnostic"], ["entry"])
+
+    def test_hevc_standby_recovers_transient_403_with_unchanged_master(self):
+        events = self.hevc_standby("/expired/master.m3u8", renewed=False, transient=True)
+        self.assertEqual(events[-1]["state"], "ready")
+        self.assertEqual(events[-1]["mode"], "hls")
+        self.assertEqual(self.cdn.hits["/expired/master.m3u8"], 2)
+        self.assertEqual(self.cdn.hits["/expired/1080p-hevc/3.m4v"], 1)
+
+    def test_initially_absent_standby_can_appear_after_refresh(self):
+        self.cdn.playlist("primary")
+        self.cdn.playlist("akamai")
+        primary = continuity.SourcePath(self.cdn.url("primary"), cdn="korean")
+        backup = continuity.SourcePath(self.cdn.url("akamai"), cdn="akamai", probe=True)
+        stream = self.stream([primary])
+        source = stream.continuity
+        source.provider = lambda: (1, [primary, backup])
+        reader = continuity.ChzzkContinuityReader(stream)
+        self.addCleanup(reader.writer.close)
+        reader.writer.prepare_standby()
+        source.discover(force=True)
+        reader.writer.prepare_standby()
+        reader.writer.standby_future.result(timeout=2)
+        self.assertEqual([e["state"] for e in self.events() if e["kind"] == "source"],
+                         ["selected", "absent", "ready"])
+
     def test_interval_gap_uses_akamai_after_slow_korean_history_budget(self):
         self.cdn.playlist("primary", indices=(0, 2, 3))
         self.cdn.playlist("history")
@@ -1505,6 +1578,7 @@ class SettingsAndProtocolTests(unittest.TestCase):
         self.assertNotIn("secret", fields["details"])
         self.assertNotIn("http", fields["details"].replace('"http"', ''))
         for name, bad in (("status", True), ("sequence", -1), ("role", "secret"),
+                          ("cdn", "https://cdn.example"), ("mode", []), ("playlist", {}),
                           ("category", "https://cdn.example"), ("after_gap", "false"),
                           ("stage", []), ("role", {}), ("category", []), ("kind", [])):
             malformed = dict(event, **{name: bad})
@@ -1569,12 +1643,15 @@ class SettingsAndProtocolTests(unittest.TestCase):
         self.assertFalse(paths[-1].probe)
 
     def test_akamai_probe_keeps_signed_path_query_and_only_known_origins(self):
-        url = 'https://nvelop-livecloud.pstatic.net/signed/path/master.m3u8?hdnts=a%2Fb%20c&vp=1'
-        paths = source_paths([dict(mediaId="LLHLS", protocol="HLS", path=url)])
-        self.assertEqual(paths[0].url, url)
-        self.assertEqual(paths[1].url, url.replace('nvelop-livecloud.pstatic.net', 'livecloud.akamaized.net', 1))
-        self.assertTrue(paths[1].probe)
-        for host in ('nvelop-livecloud.pstatic.net.evil.example', 'unrecognized.pstatic.net'):
+        for host in ('nvelop-livecloud.pstatic.net', 'livecloud.pstatic.net',
+                     'ex-nlive-streaming.navercdn.com'):
+            url = f'https://{host}/signed/path/master.m3u8?hdnts=a%2Fb%20c&vp=1'
+            paths = source_paths([dict(mediaId="LLHLS", protocol="HLS", path=url)])
+            self.assertEqual(paths[0].url, url)
+            self.assertEqual(paths[1].url, url.replace(host, 'livecloud.akamaized.net', 1))
+            self.assertTrue(paths[1].probe)
+        for host in ('nvelop-livecloud.pstatic.net.evil.example', 'unrecognized.pstatic.net',
+                     'ex-nlive-streaming.navercdn.com.evil.example', 'other.navercdn.com'):
             other = source_paths([dict(mediaId="HLS", protocol="HLS", path=f'https://{host}/master.m3u8')])
             self.assertEqual(len(other), 1)
 
