@@ -6,6 +6,10 @@ Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under 
 
 ## 2026-12-06
 
+### Codec and Rust performance comparisons
+
+Documented HEVC and H.264 samples at the same resolution from two streams, plus Rust and Python timings and recovery results on Linux. Findings cover the sampled intervals and synthetic inputs only. Recording behavior is unchanged.
+
 ### More reliable multi-channel recording and recovery
 
 The recorder avoids duplicate requests for the same historical segment, rechecks failed or replaced Akamai paths, and fetches fresh playlists after renewing authorization. It closes HTTP error responses immediately and limits how long it waits to send or cancel Rust live checks. Buffering requires fewer copies, and totaling split file sizes costs less CPU time. Accelerated tests covered up to 50 synthetic channels. Long-running live broadcasts still need verification.
