@@ -6,6 +6,10 @@
 
 ## 2026-12-06
 
+### 修复 Windows 上 Rust 安装程序的日志输出
+
+直接运行 Rust 安装程序并将输出重定向到文件或 CI 日志时使用 UTF-8。已复现 CP1252 无法输出韩语提示的问题，并在 Linux 上验证了扩展的构建和加载。尚待 Windows 运行器验证。
+
 ### 改进 README 导航和 Linux 上的 FFmpeg 安装说明
 
 整理了五种语言 README 中的初始设置、CLI、Rust 和常见问题，补充了 Fedora 和 RHEL 系列的 FFmpeg 安装步骤及可选的 RPM Fusion Free 配置。已检查链接、布局和命令语法，未实际安装软件包。

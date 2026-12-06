@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -267,6 +268,22 @@ class RustInstallTests(unittest.TestCase):
         with patch.object(install_rust, "configure_rust", return_value=False) as configure:
             self.assertEqual(install_rust.main(["--language", "ja"]), 1)
         configure.assert_called_once_with("ja")
+
+    def test_build_media_logs_utf8_with_redirected_cp1252_stdout(self):
+        # Omit the media manifest so the CLI reports failure without starting uv.
+        script = self.root / "scripts" / "install_rust.py"
+        script.parent.mkdir()
+        shutil.copyfile(install_rust.__file__, script)
+        shutil.copyfile(install_rust.BASE_DIR / "i18n.py", self.root / "i18n.py")
+        result = subprocess.run(
+            [sys.executable, str(script), "--build-media"],
+            env={**os.environ, "PYTHONIOENCODING": "cp1252:strict"},
+            capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(result.stdout.decode("utf-8").strip(),
+                         translate(DEFAULT_LANGUAGE, "rust_install.media_failed"))
 
     def test_build_media_installs_only_verified_extension_and_keeps_marker(self):
         manifest = self.native / "media" / "Cargo.toml"

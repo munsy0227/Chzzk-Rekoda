@@ -6,6 +6,10 @@
 
 ## 2026-12-06
 
+### Windows에서 Rust 설치 로그 출력 오류 수정
+
+Rust 설치기를 직접 실행해 출력을 파일이나 CI 로그로 보낼 때 UTF-8을 사용합니다. 한국어 안내가 CP1252에서 실패하던 문제를 재현하고 Linux에서 확장 빌드와 로드를 확인했습니다. Windows 러너 검증은 별도로 진행합니다.
+
 ### README 탐색과 Linux FFmpeg 설치 안내 개선
 
 5개 언어 README에서 첫 설정, CLI, Rust, FAQ를 쉽게 찾도록 정리하고 Fedora·RHEL 계열의 FFmpeg 설치와 선택 사항인 RPM Fusion Free 설정을 추가했습니다. 링크, 화면 배치와 명령 구문을 확인했으며 실제 패키지 설치는 검증하지 않았습니다.

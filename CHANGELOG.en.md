@@ -6,6 +6,10 @@ Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under 
 
 ## 2026-12-06
 
+### Fix redirected Rust installer logs on Windows
+
+The standalone Rust installer now writes UTF-8 to files and CI logs. Reproduced the CP1252 failure with Korean messages and verified the extension build and load on Linux. Windows runner verification is pending.
+
 ### Easier README navigation and Linux FFmpeg setup
 
 Reorganized first-run, CLI, Rust and FAQ guidance in all five languages. Added FFmpeg installation steps for Fedora and RHEL derivatives, including optional RPM Fusion Free setup. Checked links, layout and command syntax without installing packages.
