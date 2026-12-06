@@ -6,6 +6,10 @@
 
 ## 2026-12-06
 
+### 改善 README 導覽和 Linux 上的 FFmpeg 安裝說明
+
+整理五種語言 README 中的初始設定、CLI、Rust 和常見問題，補充 Fedora 和 RHEL 系列的 FFmpeg 安裝步驟及選用的 RPM Fusion Free 設定。已檢查連結、版面與指令語法，未實際安裝套件。
+
 ### 記錄編解碼器與 Rust 效能比較
 
 比較了兩場直播中相同解析度的 HEVC 與 H.264 片段，並記錄 Linux 上 Rust 與 Python 的處理時間和復原結果。結論僅適用於取樣片段與合成輸入，錄影行為不變。

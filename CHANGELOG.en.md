@@ -6,6 +6,10 @@ Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under 
 
 ## 2026-12-06
 
+### Easier README navigation and Linux FFmpeg setup
+
+Reorganized first-run, CLI, Rust and FAQ guidance in all five languages. Added FFmpeg installation steps for Fedora and RHEL derivatives, including optional RPM Fusion Free setup. Checked links, layout and command syntax without installing packages.
+
 ### Codec and Rust performance comparisons
 
 Documented HEVC and H.264 samples at the same resolution from two streams, plus Rust and Python timings and recovery results on Linux. Findings cover the sampled intervals and synthetic inputs only. Recording behavior is unchanged.
