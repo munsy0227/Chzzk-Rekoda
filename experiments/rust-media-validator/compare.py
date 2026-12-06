@@ -2,7 +2,6 @@
 """Compare the Rust validator with hls_continuity.validate_media."""
 
 import argparse
-import ast
 import hashlib
 import json
 import platform
@@ -14,6 +13,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from hls_continuity import Unavailable, _validate_media_python, _rust_validate_media
+
 MESSAGES = {
     "empty": "Empty media response",
     "ts": "Incomplete transport stream",
@@ -22,25 +24,6 @@ MESSAGES = {
     "box": "Incomplete MP4 box",
     "container": "Unexpected media container",
 }
-
-
-class Unavailable(Exception):
-    def __init__(self, message, category=None):
-        super().__init__(message)
-        self.category = category
-
-
-def python_validator():
-    tree = ast.parse((ROOT / "hls_continuity.py").read_text(encoding="utf-8"))
-    node = next(
-        n for n in tree.body
-        if isinstance(n, ast.FunctionDef) and n.name == "validate_media")
-    module = ast.Module(body=[node], type_ignores=[])
-    scope = {"struct": struct, "Unavailable": Unavailable}
-    code = compile(
-        ast.fix_missing_locations(module), "hls_continuity.py", "exec")
-    exec(code, scope)
-    return scope["validate_media"]
 
 
 def result(function, data, is_map):
@@ -207,10 +190,10 @@ def main():
     args = parser.parse_args()
     if args.seconds <= 0 or args.random_cases < 0:
         parser.error("--seconds must be positive; --random-cases nonnegative")
-    py = python_validator()
-    import rust_media_validator
-
-    rust = rust_media_validator.validate_media
+    py = _validate_media_python
+    rust = _rust_validate_media
+    if rust is None:
+        parser.error("Build the media extension and enable Rust first")
     cases = corpus(args.seed, args.random_cases, args.fixtures)
     for name, data, is_map, expected in cases:
         actual = result(py, data, is_map)

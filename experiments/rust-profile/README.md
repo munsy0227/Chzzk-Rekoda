@@ -5,8 +5,7 @@ Rust 1.100.0 **release**. 제품 코드·루트 의존성·사용자 설정은 �
 이 폴더의 Rust 구현은 비교용이며 녹화기에 통합되지 않았다.
 
 전체 수치: [summary.json](summary.json).
-원시 반복값: [감시](watch/results.json), [보고서](report/benchmark-results.json),
-[I/O](io/results.json), [기존 연결 코드](glue-results.json), [대기 프로세스](idle-results.json).
+반복 측정 원본은 로컬에만 저장한다. 초기 측정값은 [이전 버전의 실험 폴더](https://github.com/munsy0227/Chzzk-Rekoda/tree/bbac0ee5bc05eb381988a4ed31358dd7103cc868/experiments/rust-profile)에서 확인할 수 있다.
 
 ## 판단
 
@@ -66,7 +65,7 @@ Rust 1.100.0 **release**. 제품 코드·루트 의존성·사용자 설정은 �
 파일 전체를 메모리에 읽고 Python은 줄 단위로 처리하므로 Rust의 메모리 우위를 주장하지 않는다.
 프로토타입의 Rust 시간 입력은 RFC3339, liveId는 i64 범위여서 Python의 모든 허용 입력을
 대체하는 제품 구현은 아니다. [범위](report/README.md)를 참고한다.
-최초 2후보 측정 원본도 [별도 JSON](report/benchmark-results-stdlib.json)에 보존했다.
+최초 두 후보를 비교한 원본은 위 이전 버전의 `report/benchmark-results-stdlib.json`에 있다.
 
 ## 해시·복구 버퍼
 

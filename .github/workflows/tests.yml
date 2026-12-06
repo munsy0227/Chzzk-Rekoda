@@ -36,6 +36,8 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           cargo +stable test --locked --manifest-path native/Cargo.toml
           cargo +stable build --release --locked --manifest-path native/Cargo.toml
+          uv run --no-sync python scripts/install_rust.py --build-media
+          uv run --no-sync python experiments/rust-media-validator/compare.py --random-cases 50000 --seconds 1 --output "$RUNNER_TEMP/media-comparison.json"
 
       - name: Run regression tests
         run: uv run --no-sync python -m unittest discover -s tests -v
@@ -67,10 +69,15 @@ jobs:
         run: cargo +stable test --locked --manifest-path native/Cargo.toml
 
       - name: Build native helper
-        run: cargo +stable build --release --locked --manifest-path native/Cargo.toml
+        run: |
+          cargo +stable build --release --locked --manifest-path native/Cargo.toml
+          uv run --no-sync python scripts/install_rust.py --build-media
 
       - name: Verify native build is discoverable
-        run: uv run --no-sync python -c "from native_backend import native_executable; assert native_executable() is not None"
+        run: uv run --no-sync python -c "from native_backend import native_executable, native_media_validator; assert native_executable() and native_media_validator()"
+
+      - name: Run native media regressions
+        run: uv run --no-sync python -m unittest discover -s tests -p test_native_media.py -v
 
       - name: Run native recording regressions
         run: uv run --no-sync python -m unittest discover -s tests -p test_native_recording.py -v

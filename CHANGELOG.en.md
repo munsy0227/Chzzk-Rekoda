@@ -4,6 +4,12 @@
 
 Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under its date. This history starts with the changes included in the current dev → main merge. Detailed evidence is in `.ai/worklogs/`.
 
+## 2026-12-06
+
+### Preserve the recording codec on resume and optionally validate fragments in Rust
+
+History recovery and resume now check the rendition path and advertised codec to avoid mixing HEVC and H.264 at the same resolution. Resuming uses the saved rendition even when labels such as `1080p60_alt` change with playlist order. Rust setup also builds the TS and fMP4 validator, with Python available if the extension cannot run. Raw benchmark runs stay local while summaries and reproduction tools remain tracked. Linux tests covered recovery and live recording with both codecs. Windows and macOS runs are pending.
+
 ## 2026-11-24
 
 ### Fixed missing history playlists when recording the previous hour

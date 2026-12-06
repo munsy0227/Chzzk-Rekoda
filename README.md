@@ -240,10 +240,13 @@ Rust stable과 Cargo로 저장소 루트에서 빌드하고 검사할 수도 있
 
 ```bash
 cargo build --release --locked --manifest-path native/Cargo.toml
+uv run python scripts/install_rust.py --build-media
 cargo test --locked --manifest-path native/Cargo.toml
 ```
 
-프로그램은 `native/target/release/chzzk-native` (Windows는 `chzzk-native.exe`) 또는 `native/bin`의 실행 파일을 찾습니다. 도우미가 시작되어 방송 상태 조회를 처리하면 로그에 `Rust에서 방송 상태를 조회합니다.`가 표시됩니다. 시작 시 도우미가 없으면 이 로그 없이 Python을 사용합니다. 시작 후 도우미가 사용할 수 없게 되면 `Rust 상태 조회를 사용할 수 없어 Python으로 전환합니다.` 로그가 표시되고 Python으로 전환합니다. DoH를 사용하도록 설정하면 라이브 상태 조회도 기존 Python 경로를 사용합니다. Rust는 라이브 정보 HTTP 조회와 256 KiB 이상 연속성 보고서의 지원되는 요약만 처리합니다. 폴링·인증·녹화와 Streamlink/FFmpeg는 Python이 계속 담당합니다. 보고서 요약은 도우미가 없거나 시간 초과·오류·미지원 데이터가 있으면 Python으로 대체합니다. 3xx 리디렉션은 Rust 도우미를 비활성화하고 Python의 기존 요청 경로로 처리하며, 일반 HTTP 4xx/5xx 또는 네트워크 오류는 같은 폴링에서 Python으로 재요청하지 않습니다. 수동 Actions 장시간 검사는 [native 사용 안내](native/README.md)를 참고하세요.
+Rust를 선택하면 설치기가 `maturin`으로 Python 3.12 호환 확장을 빌드해 `native/bin`에 설치합니다. 이 확장은 TS 패킷의 동기 바이트와 fMP4 초기화·미디어 조각의 박스 경계를 검사합니다. 확장이 없거나 호환되지 않으면 Python이 검사합니다. 손상된 조각은 기존 복구 절차로 보냅니다. CDN 선택, 누락 복구, 파일 분할과 종료는 기존 녹화기가 담당합니다.
+
+프로그램은 `native/target/release/chzzk-native` (Windows는 `chzzk-native.exe`) 또는 `native/bin`의 실행 파일을 찾습니다. 도우미가 시작되어 방송 상태 조회를 처리하면 로그에 `Rust에서 방송 상태를 조회합니다.`가 표시됩니다. 시작 시 도우미가 없으면 이 로그 없이 Python을 사용합니다. 시작 후 도우미가 사용할 수 없게 되면 `Rust 상태 조회를 사용할 수 없어 Python으로 전환합니다.` 로그가 표시되고 Python으로 전환합니다. DoH를 사용하도록 설정하면 라이브 상태 조회도 기존 Python 경로를 사용합니다. Rust 실행 파일은 라이브 정보 HTTP 조회와 256 KiB 이상 연속성 보고서의 지원되는 요약을 처리합니다. 폴링·인증·녹화와 Streamlink/FFmpeg는 Python이 계속 담당합니다. 보고서 요약은 도우미가 없거나 시간 초과·오류·미지원 데이터가 있으면 Python으로 대체합니다. 3xx 리디렉션은 Rust 도우미를 비활성화하고 Python의 기존 요청 경로로 처리하며, 일반 HTTP 4xx/5xx 또는 네트워크 오류는 같은 폴링에서 Python으로 재요청하지 않습니다. 수동 Actions 장시간 검사는 [native 사용 안내](native/README.md)를 참고하세요.
 
 <a id="faq"></a>
 

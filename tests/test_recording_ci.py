@@ -132,6 +132,17 @@ class NativeWatchTests(unittest.TestCase):
 
 
 class RecordingCITests(unittest.TestCase):
+    def test_required_media_extension_failure_retains_environment(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, REQUIRE_NATIVE="1"
+        ), patch("native_backend.native_media_validator", return_value=None), patch(
+            "shutil.which", return_value=None
+        ), patch("subprocess.run", side_effect=FileNotFoundError):
+            with self.assertRaises(runner.TestFailure):
+                runner.save_environment(Path(tmp))
+            path = Path(tmp) / "chzzk-test-environment.json"
+            self.assertFalse(json.loads(path.read_text(encoding="utf-8"))["native_media"])
+
     def test_required_native_checks_recorder_activation_and_fallback(self):
         active = translate('en', 'record.native_active') + '\n'
         fallback = translate('en', 'record.native_fallback') + '\n'

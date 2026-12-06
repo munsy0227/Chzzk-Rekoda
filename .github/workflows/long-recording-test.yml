@@ -85,6 +85,7 @@ jobs:
         run: |
           set -o pipefail
           cargo +stable build --release --locked --manifest-path native/Cargo.toml 2>&1 | tee "$RUNNER_TEMP/chzzk-native-cargo-build.log"
+          uv run --no-sync python scripts/install_rust.py --build-media
 
       - name: Validate test input
         run: uv run --no-sync python scripts/run_recording_test.py validate long

@@ -238,10 +238,13 @@ The helper is optional; the program runs with Python alone when it is absent. Wi
 
 ```bash
 cargo build --release --locked --manifest-path native/Cargo.toml
+uv run python scripts/install_rust.py --build-media
 cargo test --locked --manifest-path native/Cargo.toml
 ```
 
-The program looks for `native/target/release/chzzk-native` (`chzzk-native.exe` on Windows) or a binary in `native/bin`. When the helper starts and handles broadcast-status lookups, the log says `Rust is checking broadcast status.` If it is missing at startup, Python is used without that message. If it becomes unavailable after starting, the log says `Rust status checking is unavailable; switching to Python.` and Python takes over. Enabling DoH also routes live-status lookups through the existing Python path. Rust handles only live-info HTTP lookups and supported continuity-report summaries for reports at least 256 KiB. Python continues to handle polling, authentication, recording, Streamlink/FFmpeg, and the DoH implementation. Report summaries fall back to Python when the helper is missing, times out, fails, or encounters unsupported data. A 3xx redirect disables the Rust helper and is handled by Python's existing request path; ordinary HTTP 4xx/5xx and network errors are not retried through Python in the same poll. See the [native helper guide](native/README.md) for the manual Actions soak test.
+When you enable Rust, the installer uses `maturin` to build a Python 3.12 compatible extension in `native/bin`. It checks TS packet sync bytes and top-level box boundaries in fMP4 initialization and media fragments. Python takes over if the extension is missing or incompatible. Damaged fragments enter the existing recovery process. The recorder still manages CDN selection, recovery, file splitting and shutdown.
+
+The program looks for `native/target/release/chzzk-native` (`chzzk-native.exe` on Windows) or a binary in `native/bin`. When the helper starts and handles broadcast-status lookups, the log says `Rust is checking broadcast status.` If it is missing at startup, Python is used without that message. If it becomes unavailable after starting, the log says `Rust status checking is unavailable; switching to Python.` and Python takes over. Enabling DoH also routes live-status lookups through the existing Python path. The Rust executable handles live-info HTTP lookups and supported continuity-report summaries for reports at least 256 KiB. Python continues to handle polling, authentication, recording, Streamlink/FFmpeg, and the DoH implementation. Report summaries fall back to Python when the helper is missing, times out, fails, or encounters unsupported data. A 3xx redirect disables the Rust helper and is handled by Python's existing request path; ordinary HTTP 4xx/5xx and network errors are not retried through Python in the same poll. See the [native helper guide](native/README.md) for the manual Actions soak test.
 
 <a id="faq"></a>
 

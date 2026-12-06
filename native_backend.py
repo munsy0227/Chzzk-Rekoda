@@ -1,11 +1,13 @@
 """Optional Rust helpers with Python fallbacks."""
 
 import asyncio
+import importlib.util
 import json
 import math
 import os
 import subprocess
 import tempfile
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 from process_utils import hidden_process_kwargs
@@ -23,10 +25,35 @@ class _InputTooLarge(ValueError):
     pass
 
 
+def _disabled():
+    disabled = NATIVE_DIR / ".disabled"
+    return disabled.exists() or disabled.is_symlink()
+
+
+def native_media_validator():
+    """Load only the project's optional extension, never a package on sys.path."""
+    if _disabled():
+        return None
+    name = "rust_media_validator"
+    for suffix in EXTENSION_SUFFIXES:
+        path = NATIVE_DIR / "bin" / (name + suffix)
+        if not path.is_file():
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            if module.API_VERSION == 1 and callable(module.validate_media):
+                return module.validate_media
+        except Exception:
+            # A stale or incompatible extension must not prevent recording.
+            return None
+    return None
+
+
 def native_executable() -> Path | None:
     """Find the repository's installed/release native helper, if present."""
-    disabled = NATIVE_DIR / ".disabled"
-    if disabled.exists() or disabled.is_symlink():
+    if _disabled():
         return None
     suffix = ".exe" if os.name == "nt" else ""
     for path in (NATIVE_DIR / "bin" / f"chzzk-native{suffix}",

@@ -2498,12 +2498,16 @@ async def record_stream(
                     streamlink_retry_delay: Optional[int] = None
                     attempt_started_at = time.monotonic()
                     try:
-                        # Start streamlink process
+                        # On resume the plugin exposes the checkpoint's rendition
+                        # under its base name even if the master changed order.
+                        stream_name = plan["stream"]
+                        if continuity.resume and continuity.resume["rendition"] != "unknown":
+                            stream_name = stream_name.partition("_alt")[0]
                         streamlink_cmd = [
                             console_python(), "-m", "streamlink",
                             "--stdout",
                             stream_url,
-                            plan["stream"],
+                            stream_name,
                             *continuity.arguments(record_previous_hour),
                             '--chzzk-buffer-dir',
                             media_buffer_directory.name if media_buffer_directory is not None else '-',

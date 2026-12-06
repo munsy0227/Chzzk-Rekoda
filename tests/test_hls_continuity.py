@@ -25,7 +25,7 @@ from streamlink import Streamlink
 import hls_continuity as continuity
 from config_store import normalize_config
 from i18n import SUPPORTED_LANGUAGES, translate
-from plugin.chzzk import ChzzkHLSStream, source_paths
+from plugin.chzzk import Chzzk, ChzzkHLSStream, source_paths
 from recording_continuity import EVENT_PREFIX, REASONS, RecordingContinuity, parse_event
 from recording_options import effective_previous_hour
 from continuity_report import ContinuityReport, summarize
@@ -112,13 +112,24 @@ class CDN:
         self.http.server_close()
         self.thread.join(timeout=2)
 
-    def url(self, prefix):
-        return f"http://127.0.0.1:{self.http.server_port}/{prefix}/1080p/list.m3u8"
+    def url(self, prefix, rendition="1080p"):
+        return f"http://127.0.0.1:{self.http.server_port}/{prefix}/{rendition}/list.m3u8"
+
+    def master(self, prefix, variants):
+        lines = ["#EXTM3U"]
+        for rendition, codec in variants:
+            lines.extend([
+                '#EXT-X-STREAM-INF:BANDWIDTH=8200000,RESOLUTION=1920x1080,'
+                f'FRAME-RATE=60,CODECS="{codec},mp4a.40.2"',
+                f"{rendition}/list.m3u8",
+            ])
+        self.assets[f"/{prefix}/master.m3u8"] = "\n".join(lines).encode()
+        return f"http://127.0.0.1:{self.http.server_port}/{prefix}/master.m3u8"
 
     def playlist(self, prefix, indices=(0, 1, 2, 3), dated=True, end=True,
                  initialization=INITIALIZATION, media=MEDIA, duration=4,
-                 discontinuity=None, changed_map=None):
-        directory = f"/{prefix}/1080p/"
+                 discontinuity=None, changed_map=None, rendition="1080p"):
+        directory = f"/{prefix}/{rendition}/"
         lines = ["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-TARGETDURATION:5",
                  '#EXT-X-MAP:URI="init.mp4"', "#EXT-X-MEDIA-SEQUENCE:0"]
         for index in indices:
@@ -763,6 +774,62 @@ class DeliveryTests(unittest.TestCase):
         self.cdn.playlist("primary")
         self.assertEqual(self.read(self.stream(lookback=3600)), INITIALIZATION + MEDIA[3])
         self.assertEqual(next(e for e in self.events() if e["kind"] == "start")["available_seconds"], 4)
+
+    def test_history_uses_selected_codec_in_both_master_orders(self):
+        variants = [("1080p-hevc", "hvc1.1.6.L120"), ("1080p", "avc1.64002a")]
+        for ordered in (variants, variants[::-1]):
+            current = self.cdn.master("primary", ordered)
+            history = self.cdn.master("history", ordered[::-1])
+            paths = [(current, False), (history, True)]
+            streams = ChzzkHLSStream.parse_variant_playlist(
+                self.session, current, channel_id="test", live_id=1,
+                source_paths=paths, start_lookback=3600,
+            )
+            for name, (rendition, _) in zip(("1080p60", "1080p60_alt"), ordered):
+                with self.subTest(name=name, rendition=rendition):
+                    self.cdn.playlist("primary", indices=(3,), rendition=rendition)
+                    self.cdn.playlist("history", rendition=rendition)
+                    self.cdn.hits.clear()
+                    self.assertEqual(self.read(streams[name]), INITIALIZATION + b"".join(MEDIA))
+                    self.assertEqual(self.cdn.hits[f"/history/{rendition}/0.m4v"], 1)
+
+    def test_wrong_history_rendition_never_reaches_lookback_or_buffer(self):
+        for selected, other, wrong_codec in (
+            ("1080p-hevc", "1080p", "avc1.64002a"),
+            ("1080p", "1080p-hevc", "hev1.1.6.L120"),
+        ):
+            with self.subTest(selected=selected):
+                self.cdn.playlist("primary", indices=(3,), rendition=selected)
+                self.cdn.playlist("direct", rendition=other)
+                self.cdn.playlist("history", rendition=selected)
+                current = self.cdn.url("primary", selected)
+                paths = [(current, False), (self.cdn.url("direct", other), True),
+                         (self.cdn.master("history", [(selected, wrong_codec)]), True)]
+                stream = ChzzkHLSStream(self.session, current, "test", live_id=1,
+                                        source_paths=paths, start_lookback=3600)
+                self.assertEqual(self.read(stream), INITIALIZATION + MEDIA[3])
+                self.assertTrue(all(not s.manifest.history for s in stream.continuity.catalog.values()))
+
+    def test_resume_keeps_codec_when_streamlink_alt_order_changes(self):
+        variants = [("1080p-hevc", "hvc1.1.6.L120"), ("1080p", "avc1.64002a")]
+        for ordered in (variants, variants[::-1]):
+            rendition = ordered[1][0]
+            with self.subTest(rendition=rendition):
+                for quality, _ in ordered:
+                    self.cdn.playlist("primary", rendition=quality)
+                current = self.cdn.master("primary", ordered)
+                media = [dict(mediaId="HLS", protocol="HLS", path=current)]
+                data = [media, "OPEN", 1, "", "", "", False, None, False]
+                plugin = Chzzk(self.session, "https://chzzk.naver.com/live/test")
+                plugin.set_option("resume", {"live_id": 1, "rendition": rendition,
+                                              "from": (START + timedelta(seconds=8)).isoformat()})
+                with patch.object(plugin._api, "get_live_detail", return_value=("live", data)):
+                    streams = plugin._get_live("test")
+                    self.assertEqual(self.read(streams["1080p60"]), INITIALIZATION + MEDIA[2] + MEDIA[3])
+                    self.cdn.master("primary", ordered[:1])
+                    self.assertIsNone(plugin._get_live("test"))
+                    self.cdn.master("primary", [(rendition, ordered[0][1])])
+                    self.assertIsNone(plugin._get_live("test"))
 
     def test_inaccessible_old_media_starts_at_surviving_tail(self):
         self.cdn.playlist("primary", indices=(3,))
@@ -1482,11 +1549,12 @@ class SettingsAndProtocolTests(unittest.TestCase):
         # A raw "+" in the base64 value, as the API sends it.
         encoded = base64.b64encode(b"https://cdn.example/master.m3u8?a=~>").decode()
         self.assertIn("+", encoded)
-        paths = source_paths([dict(mediaId="HLS", protocol="HLS", path="https://cdn.example/live",
-                                   encodingTrack=[dict(p2pPath="https://p2p.example/?cdn_url=" + encoded)])])
-        self.assertEqual([(p.url, p.history) for p in paths],
-                         [("https://cdn.example/live", False),
-                          ("https://cdn.example/master.m3u8?a=~>", True)])
+        for value in (encoded, encoded.replace("+", "%2B")):
+            paths = source_paths([dict(mediaId="HLS", protocol="HLS", path="https://cdn.example/live",
+                                       encodingTrack=[dict(p2pPath="https://p2p.example/?cdn_url=" + value)])])
+            self.assertEqual([(p.url, p.history) for p in paths],
+                             [("https://cdn.example/live", False),
+                              ("https://cdn.example/master.m3u8?a=~>", True)])
 
     def test_korean_llhls_stays_primary_with_additional_akamai_probe(self):
         paths = source_paths([
@@ -1833,7 +1901,8 @@ finally:
                 stack.enter_context(patch.object(recorder, "load_config_async", AsyncMock(return_value={})))
                 stack.enter_context(patch.object(recorder, "get_live_info", live_info))
                 stack.enter_context(patch.object(recorder, "prepare_recording_quality", AsyncMock(
-                    return_value={"stream": "best", "filters": []})))
+                    return_value={"stream": "1080p60_alt" if mode == "discontinuity" else "best",
+                                  "filters": []})))
                 stack.enter_context(patch.object(recorder.RecordingProcessSandbox, "start_streamlink", start_streamlink))
                 await asyncio.wait_for(recorder.record_stream(
                     {"id": "test", "name": "fixture", "output_dir": directory, "active": "on"},
@@ -1892,6 +1961,9 @@ finally:
                 self.assertLess(max(b - a for a, b in zip(pts, pts[1:])), limit)
             self.assertEqual([c[c.index("--chzzk-start-lookback") + 1] for c in commands], ["3600", "0"])
             self.assertIn("--chzzk-resume", commands[1])
+            if mode == "discontinuity":
+                self.assertIn("1080p60_alt", commands[0])
+                self.assertIn("1080p60", commands[1])
             if mode != "discontinuity":
                 self.assertTrue(json.loads(commands[1][commands[1].index("--chzzk-resume") + 1])["after_gap"])
             if not intact:

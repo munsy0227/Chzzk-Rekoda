@@ -238,10 +238,13 @@ Rust ヘルパーは任意機能です。存在しなくても Python のみで�
 
 ```bash
 cargo build --release --locked --manifest-path native/Cargo.toml
+uv run python scripts/install_rust.py --build-media
 cargo test --locked --manifest-path native/Cargo.toml
 ```
 
-プログラムは `native/target/release/chzzk-native`（Windows では `chzzk-native.exe`）または `native/bin` 内の実行ファイルを探します。ヘルパーが起動して配信状況の照会を処理すると、ログに `Rustで配信状況を確認します。` と表示されます。起動時にヘルパーがない場合、このログは表示されず Python が使われます。起動後にヘルパーを利用できなくなると、ログに `Rustでの状況確認を利用できないため、Pythonに切り替えます。` と表示され、Python に切り替わります。DoH を有効にすると、配信状況の照会も既存の Python 経路を使います。Rust が処理するのはライブ情報の HTTP 照会と、256 KiB 以上の連続性レポートのうち対応する要約だけです。ポーリング、認証、録画、Streamlink/FFmpeg、DoH の実装は引き続き Python が担当します。要約時にヘルパーがない、タイムアウト・エラー・未対応データがある場合は Python に切り替わります。3xx リダイレクトでは Rust ヘルパーを無効化し、Python の既存リクエスト経路で処理します。通常の HTTP 4xx/5xx またはネットワークエラーは、同じポーリングで Python から再試行しません。手動 Actions 長時間検査は [native ヘルパーの案内](native/README.md)をご覧ください。
+Rust を選択すると、インストーラーは `maturin` で Python 3.12 対応の拡張機能をビルドし、`native/bin` に配置します。TS パケットの同期バイトと fMP4 の初期化・メディア断片のボックス境界を検証します。拡張機能がない場合や互換性がない場合は Python で検証します。破損した断片は従来の復旧処理に渡します。CDN の選択、欠落の復旧、ファイルの分割と終了処理は引き続き録画側が担当します。
+
+プログラムは `native/target/release/chzzk-native`（Windows では `chzzk-native.exe`）または `native/bin` 内の実行ファイルを探します。ヘルパーが起動して配信状況の照会を処理すると、ログに `Rustで配信状況を確認します。` と表示されます。起動時にヘルパーがない場合、このログは表示されず Python が使われます。起動後にヘルパーを利用できなくなると、ログに `Rustでの状況確認を利用できないため、Pythonに切り替えます。` と表示され、Python に切り替わります。DoH を有効にすると、配信状況の照会も既存の Python 経路を使います。Rust の実行ファイルはライブ情報の HTTP 照会と、256 KiB 以上の連続性レポートのうち対応する要約を処理します。ポーリング、認証、録画、Streamlink/FFmpeg、DoH の実装は引き続き Python が担当します。要約時にヘルパーがない、タイムアウト・エラー・未対応データがある場合は Python に切り替わります。3xx リダイレクトでは Rust ヘルパーを無効化し、Python の既存リクエスト経路で処理します。通常の HTTP 4xx/5xx またはネットワークエラーは、同じポーリングで Python から再試行しません。手動 Actions 長時間検査は [native ヘルパーの案内](native/README.md)をご覧ください。
 
 <a id="faq"></a>
 

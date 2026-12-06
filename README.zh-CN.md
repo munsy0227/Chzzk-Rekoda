@@ -238,10 +238,13 @@ Rust 辅助程序为可选功能；缺少它时，程序仍可仅使用 Python �
 
 ```bash
 cargo build --release --locked --manifest-path native/Cargo.toml
+uv run python scripts/install_rust.py --build-media
 cargo test --locked --manifest-path native/Cargo.toml
 ```
 
-程序会查找 `native/target/release/chzzk-native`（Windows 上为 `chzzk-native.exe`）或 `native/bin` 中的可执行文件。辅助程序启动并查询直播状态时，日志会显示 `正在使用 Rust 查询直播状态。`；若启动时没有辅助程序，则不会显示此日志，程序直接使用 Python。辅助程序启动后变得不可用时，日志会显示 `Rust 状态查询不可用，正在切换至 Python。` 并切换到 Python。启用 DoH 后，直播状态查询也会走现有 Python 路径。Rust 只处理直播信息 HTTP 查询，以及大小至少为 256 KiB 的连续性报告中受支持的摘要。轮询、认证、录制、Streamlink/FFmpeg 和 DoH 实现仍由 Python 负责。报告摘要遇到辅助程序缺失、超时、错误或不支持的数据时会回退至 Python。3xx 重定向会停用 Rust 辅助程序并交由 Python 现有请求路径处理；普通 HTTP 4xx/5xx 或网络错误不会在同一次轮询中通过 Python 重试。手动 Actions 长时间检查见 [native 使用说明](native/README.md)。
+选择 Rust 后，安装程序使用 `maturin` 构建兼容 Python 3.12 的扩展并安装到 `native/bin`。扩展检查 TS 数据包的同步字节和 fMP4 初始化分片及媒体分片的顶层盒边界。扩展缺失或不兼容时由 Python 检查。损坏的分片交给原有的恢复流程。CDN 选择、缺失分片恢复、文件分割及停止录制仍由录制程序负责。
+
+程序会查找 `native/target/release/chzzk-native`（Windows 上为 `chzzk-native.exe`）或 `native/bin` 中的可执行文件。辅助程序启动并查询直播状态时，日志会显示 `正在使用 Rust 查询直播状态。`；若启动时没有辅助程序，则不会显示此日志，程序直接使用 Python。辅助程序启动后变得不可用时，日志会显示 `Rust 状态查询不可用，正在切换至 Python。` 并切换到 Python。启用 DoH 后，直播状态查询也会走现有 Python 路径。Rust 可执行文件处理直播信息 HTTP 查询，以及大小至少为 256 KiB 的连续性报告中受支持的摘要。轮询、认证、录制、Streamlink/FFmpeg 和 DoH 实现仍由 Python 负责。报告摘要遇到辅助程序缺失、超时、错误或不支持的数据时会回退至 Python。3xx 重定向会停用 Rust 辅助程序并交由 Python 现有请求路径处理；普通 HTTP 4xx/5xx 或网络错误不会在同一次轮询中通过 Python 重试。手动 Actions 长时间检查见 [native 使用说明](native/README.md)。
 
 <a id="faq"></a>
 

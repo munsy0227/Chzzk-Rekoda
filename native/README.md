@@ -1,6 +1,6 @@
 # Optional Rust helper
 
-The Rust binary is an optional optimization. Python remains the baseline and takes over when the binary is missing or its service cannot be used.
+The optional Rust executable handles live-status requests and large report summaries. A separate PyO3 extension checks TS and fMP4 fragments in the recording process. Python can run without either component.
 
 ## Installation
 
@@ -10,6 +10,7 @@ Rust is not automatically installed or run on other operating systems or archite
 
 ```bash
 cargo build --release --locked --manifest-path native/Cargo.toml
+uv run python scripts/install_rust.py --build-media
 ```
 
 Publish the newly built binary to `native/bin` before removing the marker; this directory has discovery priority over `native/target/release`, so copying prevents an older published binary from being selected. On Linux/macOS run:
@@ -26,7 +27,15 @@ New-Item -ItemType Directory -Force native/bin | Out-Null
 Copy-Item native/target/release/chzzk-native.exe native/bin/chzzk-native.exe -Force
 ```
 
-After copying the successful build, remove `native/.disabled` if present so the application can discover the helper. Python remains available without Rust.
+After copying the successful build, remove `native/.disabled` if present so the application can discover both components. Restart the recorder after changing these files.
+
+### Media validation
+
+The installer uses uv to run maturin 1.16.0 with the active Python interpreter and the locked `native/media` crate. It probes the Python 3.12 stable-ABI extension in a separate process before replacing the file in `native/bin`. The standalone `--build-media` command leaves the enable/disable setting unchanged. If the extension build fails, the executable can still work.
+
+At startup the Streamlink plugin loads API version 1 from this project's `native/bin` only. The extension borrows the fragment bytes directly. It checks TS sync bytes every 188 bytes, or the top-level fMP4 box sizes and required boxes (`moov` for initialization, `moof` and `mdat` for media). Missing or incompatible extensions use the Python validator. Invalid fragments keep the same `invalid_media` classification and enter normal recovery. No fragment data goes through the JSON Lines service.
+
+Run the [differential tests](../experiments/rust-media-validator/README.md) to compare both implementations. The manual recording workflows check that the extension loads in Rust mode and record `native_media` in `chzzk-test-environment.json`.
 
 ## Build and discovery
 
@@ -43,7 +52,7 @@ The helper supports two commands:
 - `chzzk-native serve` handles live-info requests over JSON Lines.
 - `chzzk-native report <path>` summarizes supported continuity reports. Python invokes this only for reports at least 256 KiB and falls back to its own summarizer when the helper is missing, times out, fails, or reports unsupported data.
 
-Rust performs only the live-detail HTTP request. Python retains polling schedules, authentication/header preparation, recording, Streamlink/FFmpeg, and DNS-over-HTTPS. A 3xx response disables the Rust helper and lets Python handle that request through its existing path. Ordinary HTTP 4xx/5xx, network, or invalid-response errors are returned as that poll's failure; they are not immediately retried through Python. A missing or broken helper can fall back to Python.
+For status checks the Rust service performs the live-detail HTTP request. Python retains polling schedules, authentication/header preparation, recording, Streamlink/FFmpeg, and DNS-over-HTTPS. A 3xx response disables the Rust helper and lets Python handle that request through its existing path. Ordinary HTTP 4xx/5xx, network, or invalid-response errors are returned as that poll's failure. A missing or broken helper can fall back to Python.
 
 ## Live request protocol
 

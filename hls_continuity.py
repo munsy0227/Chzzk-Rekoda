@@ -29,6 +29,7 @@ from streamlink.exceptions import StreamError
 from streamlink.stream.hls import HLSStreamReader, HLSStreamWorker, parse_m3u8
 from streamlink.stream.hls.hls import HLSStreamWriter
 from streamlink.stream.hls.m3u8 import M3U8Parser, parse_tag
+from native_backend import native_media_validator
 from recording_continuity import EVENT_PREFIX
 from recording_buffer import BUFFER_BYTES, BUFFER_SECONDS, BufferFull, MediaBuffer
 
@@ -101,6 +102,20 @@ def quality_from_url(url):
         if re.fullmatch(r"\d+p(?:\d+)?(?:-hevc)?", part):
             return part
     return None
+
+
+def matches_variant(variant, rendition):
+    if variant.is_iframe or not variant.stream_info or quality_from_url(variant.uri) != rendition:
+        return False
+    # CHZZK uses the same display name for AVC and HEVC. Reject conflicting
+    # master metadata before any segments enter the recovery catalog.
+    for codec in variant.stream_info.codecs:
+        family = codec.strip().lower().partition(".")[0]
+        if family in {"hvc1", "hev1"}:
+            return rendition.endswith("-hevc")
+        if family in {"avc1", "avc3"}:
+            return not rendition.endswith("-hevc")
+    return True
 
 
 def cdn_from_url(url):
@@ -199,8 +214,27 @@ class ChzzkM3U8Parser(M3U8Parser):
         return playlist
 
 
+_rust_validate_media = native_media_validator()
+
+
 def validate_media(data, is_map=False):
     """Reject empty/truncated TS or ISO-BMFF before exposing any bytes."""
+    global _rust_validate_media
+    validate = _rust_validate_media
+    if validate is not None and isinstance(data, bytes):
+        try:
+            if validate(data, is_map) is None:
+                return
+        except ValueError as error:
+            raise Unavailable(str(error), category="invalid_media") from None
+        except Exception:
+            # An incompatible call disables the extension for this process.
+            pass
+        _rust_validate_media = None
+    _validate_media_python(data, is_map)
+
+
+def _validate_media_python(data, is_map=False):
     if not data:
         raise Unavailable("Empty media response", category="invalid_media")
     if data[0] == 0x47 and not is_map:
@@ -470,14 +504,17 @@ class ContinuitySource:
                     response.encoding = "utf-8"
                     playlist = parse_m3u8(response.text, base_uri=manifest.url, parser=self.stream.__parser__)
                 if playlist.is_master:
-                    matches = [p for p in playlist.playlists if p.stream_info
-                               and quality_from_url(p.uri) == self.rendition]
+                    matches = [p for p in playlist.playlists if matches_variant(p, self.rendition)]
                     if not matches:
                         raise Unavailable("Rendition unavailable")
                     child = self.add(matches[0].uri, manifest.history, manifest.mode, manifest.cdn, manifest.probe)
                     return self.playlist(child, force)
                 if playlist.iframes_only or not playlist.segments:
                     raise Unavailable("No complete segments")
+                # Direct media lists bypass master selection entirely.
+                rendition = quality_from_url(manifest.url)
+                if rendition and rendition != self.rendition:
+                    raise Unavailable("Rendition unavailable")
                 manifest.playlist = playlist
                 manifest.loaded_at = time.monotonic()
                 manifest.lookup = (
