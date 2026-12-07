@@ -4,6 +4,32 @@
 
 Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under its date. This history starts with the changes included in the current dev → main merge. Detailed evidence is in `.ai/worklogs/`.
 
+## 2026-12-06
+
+### Fix redirected Rust installer logs on Windows
+
+The standalone Rust installer now writes UTF-8 to files and CI logs. Reproduced the CP1252 failure with Korean messages and verified the extension build and load on Linux. Windows runner verification is pending.
+
+### Easier README navigation and Linux FFmpeg setup
+
+Reorganized first-run, CLI, Rust and FAQ guidance in all five languages. Added FFmpeg installation steps for Fedora and RHEL derivatives, including optional RPM Fusion Free setup. Checked links, layout and command syntax without installing packages.
+
+### Codec and Rust performance comparisons
+
+Documented HEVC and H.264 samples at the same resolution from two streams, plus Rust and Python timings and recovery results on Linux. Findings cover the sampled intervals and synthetic inputs only. Recording behavior is unchanged.
+
+### More reliable multi-channel recording and recovery
+
+The recorder avoids duplicate requests for the same historical segment, rechecks failed or replaced Akamai paths, and fetches fresh playlists after renewing authorization. It closes HTTP error responses immediately and limits how long it waits to send or cancel Rust live checks. Buffering requires fewer copies, and totaling split file sizes costs less CPU time. Accelerated tests covered up to 50 synthetic channels. Long-running live broadcasts still need verification.
+
+### Refresh the Akamai standby path
+
+The recorder now checks Akamai when CHZZK assigns an additional Korean CDN host. On HTTP 401 or 403 during standby setup, it refreshes stream metadata and retries once. With Korean segment failures simulated locally on a live stream, both HEVC and H.264 recovered with byte-identical segments.
+
+### Preserve the recording codec on resume and optionally validate fragments in Rust
+
+History recovery and resume now check the rendition path and advertised codec to avoid mixing HEVC and H.264 at the same resolution. Resuming uses the saved rendition even when labels such as `1080p60_alt` change with playlist order. Rust setup also builds the TS and fMP4 validator, with Python available if the extension cannot run. Raw benchmark runs stay local while summaries and reproduction tools remain tracked. Linux tests covered recovery and live recording with both codecs. Windows and macOS runs are pending.
+
 ## 2026-11-24
 
 ### Fixed missing history playlists when recording the previous hour

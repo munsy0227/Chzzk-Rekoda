@@ -146,6 +146,26 @@ for line in sys.stdin:
                 self.assertFalse(client.available)
                 self.assertIsNotNone(client._process.returncode)
 
+    async def test_blocked_pipe_bounds_both_request_and_cancellation(self):
+        self.helper(self.helper_source("timeout"))
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel), patch.object(native_backend, "_TIMEOUT", 0.05):
+                async with native_backend.NativeLiveClient(self.root / "unused") as client:
+                    with patch.object(client._process.stdin, "drain", asyncio.Event().wait):
+                        task = asyncio.create_task(client.live(CHANNEL_A, {}))
+                        await asyncio.sleep(0)
+                        if cancel:
+                            task.cancel()
+                        done, _ = await asyncio.wait({task}, timeout=2)
+                        self.assertIn(task, done)
+                        if cancel:
+                            self.assertTrue(task.cancelled())
+                        else:
+                            self.assertIsNone(task.result())
+                    self.assertFalse(client.available)
+                    self.assertEqual(client._pending, {})
+                    self.assertIsNotNone(client._process.returncode)
+
     async def test_redirect_disables_helper_for_existing_python_handling(self):
         self.helper('''import json, sys
 for line in sys.stdin:

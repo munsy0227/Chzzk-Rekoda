@@ -1,4 +1,4 @@
-"""Offer and install the optional Rust helper for the current user."""
+"""Offer and install the optional Rust helper and media validator."""
 
 import argparse
 import hashlib
@@ -13,6 +13,8 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -26,7 +28,10 @@ RUSTUP_BASE_URL = "https://static.rust-lang.org/rustup/dist"
 RUSTUP_FLAGS = ("-y", "--profile", "minimal", "--default-toolchain", "stable",
                 "--no-modify-path")
 BUILD_FLAGS = ("build", "--release", "--locked", "--manifest-path")
-MANUAL_BUILD = "cargo build --release --locked --manifest-path native/Cargo.toml"
+MANUAL_BUILD = (
+    "cargo build --release --locked --manifest-path native/Cargo.toml\n"
+    "uv run python scripts/install_rust.py --build-media"
+)
 LINUX_PACKAGES = {
     "ubuntu": ("apt-get", "build-essential pkg-config libssl-dev ca-certificates"),
     "debian": ("apt-get", "build-essential pkg-config libssl-dev ca-certificates"),
@@ -497,6 +502,62 @@ def _publish_binary(binary, native_dir):
         temp_path.unlink(missing_ok=True)
 
 
+def _probe_media(directory):
+    # Probe in isolation so Windows releases the library before we replace it.
+    probe = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import rust_media_validator as media
+assert media.API_VERSION == 1
+assert media.validate_media(b'G' * 188, False) is None
+assert media.validate_media(bytes(4) + b'moov', True) is None
+try:
+    media.validate_media(b'G', False)
+except ValueError as error:
+    assert str(error) == 'Incomplete transport stream'
+else:
+    sys.exit(1)
+"""
+    subprocess.run([sys.executable, "-I", "-S", "-c", probe, str(directory)],
+                   check=True, timeout=15)
+
+
+def _build_media(language, root, env=None):
+    """Publish only a locally built, verified extension. Leave the helper alone."""
+    native = root / "native"
+    manifest = native / "media" / "Cargo.toml"
+    env = dict(os.environ if env is None else env)
+    env["CARGO_TARGET_DIR"] = str(native / "target")
+    try:
+        if not manifest.is_file():
+            raise SetupError("build")
+        with tempfile.TemporaryDirectory(dir=native, prefix=".media-") as tmp:
+            directory = Path(tmp)
+            _command(language, [
+                "uv", "tool", "run", "--python", sys.executable,
+                "--from", "maturin==1.16.0", "maturin", *BUILD_FLAGS, manifest,
+                "--interpreter", sys.executable, "--out", directory,
+            ], cwd=root, env=env, timeout=1800)
+            wheels = list(directory.glob("*.whl"))
+            if len(wheels) != 1:
+                raise SetupError("build")
+            names = {"rust_media_validator" + suffix for suffix in EXTENSION_SUFFIXES}
+            with zipfile.ZipFile(wheels[0]) as wheel:
+                members = [name for name in wheel.namelist()
+                           if name.removeprefix("rust_media_validator/") in names]
+                if len(members) != 1:
+                    raise SetupError("build")
+                binary = directory / Path(members[0]).name
+                binary.write_bytes(wheel.read(members[0]))
+            _probe_media(directory)
+            _publish_binary(binary, native)
+    except (SetupError, OSError, subprocess.SubprocessError, zipfile.BadZipFile):
+        _say(language, "media_failed")
+        return False
+    _say(language, "media_ready")
+    return True
+
+
 def _manual(language, platform_name):
     _say(language, "manual", url=RUST_INSTALL_URL, command=MANUAL_BUILD)
     _say(language, "unsupported", platform=platform_name)
@@ -556,6 +617,9 @@ def _enable(language, root):
         raise SetupError("build")
     _probe_binary(binary)
     _publish_binary(binary, root / "native")
+    if new_rustup and rustup:
+        env["RUSTUP_TOOLCHAIN"] = "stable"
+    _build_media(language, root, env)
     return True
 
 
@@ -612,9 +676,18 @@ def main(argv=None):
         "--language", choices=tuple(SUPPORTED_LANGUAGES), default=DEFAULT_LANGUAGE,
         help=translate(DEFAULT_LANGUAGE, "rust_install.prompt"),
     )
+    parser.add_argument(
+        "--build-media", action="store_true",
+        help=translate(DEFAULT_LANGUAGE, "rust_install.build_media"),
+    )
     args = parser.parse_args(argv)
+    if args.build_media:
+        return 0 if _build_media(args.language, BASE_DIR) else 1
     return 0 if configure_rust(args.language) else 1
 
 
 if __name__ == "__main__":
+    # Windows CI can use a legacy code page for redirected installer logs.
+    if not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())

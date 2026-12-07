@@ -24,6 +24,15 @@ from test_hls_continuity import CDN, INITIALIZATION, MEDIA, START
 
 
 class StopControlTests(unittest.IsolatedAsyncioTestCase):
+    def test_progress_counts_only_matching_segments_even_after_index_999(self):
+        with tempfile.TemporaryDirectory() as directory:
+            template = "[test]+%03d.ts.part"
+            progress = dict(segment_template=template, output_dir=directory)
+            for name in ("[test]+001.ts.part", "[test]+1000.ts.part", "[test]+002.ts", "other"):
+                (Path(directory) / name).write_bytes(b"test")
+            self.assertEqual(recorder.recording_output_size(progress), 8)
+        self.assertEqual(recorder.recording_output_size(progress), 0)
+
     async def test_stop_file_is_private_fresh_idempotent_and_cleaned(self):
         sandbox = recorder.RecordingProcessSandbox('fixture', 'test')
         old = sandbox.stop_file
@@ -184,6 +193,7 @@ CHILD = r'''
 import json,sys,time
 from pathlib import Path
 from streamlink import Streamlink
+from hls_continuity import SourcePath
 from plugin.chzzk import ChzzkHLSStream
 settings=json.loads(sys.argv[1])
 session=Streamlink()
@@ -192,10 +202,15 @@ session.set_option('ringbuffer-size',4096)
 session.set_option('stream-segment-timeout',0.2)
 session.set_option('stream-segment-attempts',1)
 url=settings['url'];marker=Path(settings['marker']);stop=Path(settings['stop_file'])
+paths=[(url,False),(url,True)]
+if settings['mode']=='failover':
+    paths=[SourcePath(url,cdn='korean'),
+           SourcePath(settings['history'],True,cdn='korean'),
+           SourcePath(settings['akamai'],cdn='akamai')]
 stream=ChzzkHLSStream(session,url,'test',live_id=1,
-    source_paths=[(url,False),(url,True)],start_lookback=3600,
+    source_paths=paths,start_lookback=0 if settings['mode']=='failover' else 3600,
     buffer_dir=settings['buffer_dir'],stop_file=str(stop))
-stream.continuity.provider=lambda:(1,[(url,False),(url,True)])
+stream.continuity.provider=lambda:(1,paths)
 if settings['mode']=='recovery':
     emit=stream.continuity.emit
     def observe(kind,**fields):
@@ -207,11 +222,13 @@ if settings['mode']=='recovery':
 reader=stream.__reader__(stream)
 if settings['mode']!='recovery':
     write=reader.buffer.write
-    paused=False
+    remaining=settings['fragment_count']
     def partial(data):
-        global paused
-        if not paused and data[:8].endswith(b'moof'):
-            paused=True
+        global remaining
+        if not data[:8].endswith(b'moof'):
+            return write(data)
+        remaining -= 1
+        if remaining == 0:
             write(data[:4096])
             marker.touch()
             deadline=time.monotonic()+10
@@ -248,17 +265,24 @@ class RealStopTests(unittest.IsolatedAsyncioTestCase):
         await self.record('pipe_timeout')
 
     async def test_copy_hevc_fragment_to_ts(self):
-        encoders = subprocess.check_output(['ffmpeg', '-hide_banner', '-encoders'], timeout=10)
-        if b' libx265 ' not in encoders:
-            self.skipTest('FFmpeg with libx265 required')
-        await self.record('delivery', hevc_ts=True)
+        await self.record('delivery', ts_codec='hevc')
 
-    async def record(self, mode, *, hevc_ts=False):
-        output_format = 'ts' if hevc_ts else 'mkv'
+    async def test_copy_hevc_to_ts_through_history_and_akamai_failover(self):
+        await self.record('failover', ts_codec='hevc')
+
+    async def test_copy_h264_to_ts_through_history_and_akamai_failover(self):
+        await self.record('failover', ts_codec='h264')
+
+    async def record(self, mode, *, ts_codec=None):
+        output_format = 'ts' if ts_codec else 'mkv'
         video_args = ['-c:v', 'libx264', '-sc_threshold', '0']
-        if hevc_ts:
+        if ts_codec == 'hevc':
+            encoders = subprocess.check_output(['ffmpeg', '-hide_banner', '-encoders'], timeout=10)
+            if b' libx265 ' not in encoders:
+                self.skipTest('FFmpeg with libx265 required')
             video_args = ['-c:v', 'libx265', '-x265-params',
                           'scenecut=0:bframes=0:pools=1:log-level=error', '-tag:v', 'hvc1']
+        fragment_count = 3 if mode == 'failover' else 1
         with tempfile.TemporaryDirectory() as directory, CDN() as cdn:
             root = Path(directory)
             fixture = root / 'source.mp4'
@@ -277,8 +301,18 @@ class RealStopTests(unittest.IsolatedAsyncioTestCase):
                 offset += size
             initialization = data[:starts[0]]
             fragments = [data[a:b] for a, b in zip(starts, starts[1:] + [len(data)])]
-            cdn.playlist('primary', initialization=initialization, media=fragments,
-                         duration=250 / 60, end=False)
+            rendition = '1080p-hevc' if ts_codec == 'hevc' else '1080p'
+            urls = {'primary': cdn.url('primary', rendition)}
+            if mode == 'failover':
+                variants = [('1080p-hevc', 'hvc1.1.6.L120'), ('1080p', 'avc1.64002a')]
+                urls['history'] = cdn.master('history', variants)
+                urls['akamai'] = cdn.master('akamai', variants[::-1])
+                cdn.statuses[f'/primary/{rendition}/1.m4v'] = 503
+                cdn.statuses[f'/primary/{rendition}/2.m4v'] = 503
+                cdn.statuses[f'/history/{rendition}/2.m4v'] = 410
+            for source in urls:
+                cdn.playlist(source, initialization=initialization, media=fragments,
+                             duration=250 / 60, end=False, rendition=rendition)
             if mode == 'recovery':
                 cdn.statuses['/primary/1080p/1.m4v'] = 503
             marker = root / 'delivery-started'
@@ -291,7 +325,9 @@ class RealStopTests(unittest.IsolatedAsyncioTestCase):
 
             async def start(sandbox, command):
                 commands.append(command)
-                settings = dict(url=cdn.url('primary'), marker=str(marker), mode=mode,
+                settings = dict(url=urls['primary'], marker=str(marker), mode=mode,
+                                history=urls.get('history'), akamai=urls.get('akamai'),
+                                fragment_count=fragment_count,
                                 buffer_dir=command[command.index('--chzzk-buffer-dir') + 1],
                                 stop_file=command[command.index('--chzzk-stop-file') + 1])
                 sandbox.stream_process = await recorder.create_isolated_subprocess_exec(
@@ -359,12 +395,16 @@ class RealStopTests(unittest.IsolatedAsyncioTestCase):
                         stop.set()
                         await task
                     report.finish(True)
-            expected = initialization + fragments[0]
+            expected = initialization + b''.join(fragments[:fragment_count])
             self.assertEqual(bytes(received), expected)
+            if mode == 'failover':
+                for source, index in (('primary', 1), ('history', 1), ('primary', 2),
+                                      ('history', 2), ('akamai', 2)):
+                    self.assertGreater(cdn.hits[f'/{source}/{rendition}/{index}.m4v'], 0)
             self.assertEqual(len(commands), 1)
             summary = summarize(report_path.read_text().splitlines())
             self.assertEqual(summary['passed'], mode != 'pipe_timeout', (summary, logger.mock_calls))
-            self.assertEqual(summary['checkpoint_count'], 1)
+            self.assertEqual(summary['checkpoint_count'], fragment_count)
             self.assertEqual(summary['error_count'], int(mode == 'pipe_timeout'))
             self.assertFalse(Path(commands[0][commands[0].index('--chzzk-stop-file') + 1]).parent.exists())
             self.assertFalse(list(root.glob('.chzzk-buffer-*')))
@@ -396,8 +436,9 @@ class RealStopTests(unittest.IsolatedAsyncioTestCase):
                     self.assertLessEqual(abs((actual-pts[0])-(original-source_pts[0])), 0.002)
                 self.assertLessEqual(max(b-a for a,b in zip(pts,pts[1:])),
                                      max(b-a for a,b in zip(source_pts,source_pts[1:])) + 0.002)
-            self.assertEqual(int(next(s for s in recorded['streams']
-                                      if s['codec_type']=='video')['nb_read_frames']), 250)
+            video = next(s for s in recorded['streams'] if s['codec_type'] == 'video')
+            self.assertEqual(int(video['nb_read_frames']), 250 * fragment_count)
+            self.assertEqual(video['codec_name'], ts_codec or 'h264')
             decoded = subprocess.run([
                 'ffmpeg', '-v', 'warning', '-xerror', '-i', str(outputs[0]), '-map', '0',
                 '-map_metadata:s', '-1',

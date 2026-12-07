@@ -409,10 +409,11 @@ def save_environment(root):
             }
         except OSError:
             data["linux_distribution"] = None
-    from native_backend import native_executable
+    from native_backend import native_executable, native_media_validator
     executable = native_executable()
     data["require_native"] = os.environ.get("REQUIRE_NATIVE") == "1"
     data["native_executable"] = str(executable) if executable is not None else None
+    data["native_media"] = native_media_validator() is not None
     for tool in ("ffmpeg", "ffprobe", "rustc", "cargo"):
         data[tool + "_path"] = shutil.which(tool)
         try:
@@ -425,6 +426,8 @@ def save_environment(root):
     (root / "chzzk-test-environment.json").write_text(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
+    if data["require_native"] and not data["native_media"]:
+        raise TestFailure(message("native_failed"))
 
 
 def run_suite(kind, root):

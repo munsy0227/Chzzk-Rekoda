@@ -1,35 +1,24 @@
-# Rust 미디어 검증 실험
+# Rust 미디어 검사 비교
 
-`hls_continuity.py:validate_media()`와 같은 판정을 내리는 PyO3 확장이다.
-제품 녹화기·설치기·루트 Python 의존성에는 연결하지 않는다.
-TS 동기 바이트와 fMP4 박스 경계를 검사하며 영상 전체를 디코딩하는 검사는 아니다.
+제품 코드의 [PyO3 확장](../../native/media/src/lib.rs)과 `hls_continuity.py`의 Python 검사를 직접 비교한다.
+TS 동기 바이트와 fMP4 최상위 박스 경계를 검사한다. 실제 디코딩은 FFmpeg 통합 테스트에서 확인한다.
 
-## 구성
-
-- `src/lib.rs`: 바이트 입력을 빌려 검사하고 실패 시 기존과 같은 메시지의 `ValueError`를 발생시킨다.
-- `compare.py`: 현재 Python 함수만 AST로 추출해 고정 사례·생성 입력·파일의 판정을 비교하고,
-  Python→Rust 호출을 포함한 성공 경로 벤치마크를 수행한다. 새 테스트 라이브러리는 필요 없다.
-- `regression.py`: 임시 `sitecustomize`로 기존 unittest와 Python 자식에 검증기를 주입한다.
-  Rust 오류는 기존 `Unavailable(category="invalid_media")`로 변환한다.
-  주입 실패는 프로세스를 실패시키며 실행 PID별 호출 수·바이트 수·검사 시간을 집계한다.
-  **이 회귀 실행기는 `resource`를 사용하는 Linux/Unix용이다.**
-- `Cargo.lock`: 실험 Rust 의존성을 고정한다.
+- `compare.py`는 고정 사례·생성 입력·파일의 성공 여부와 오류 메시지를 대조하고 호출 비용을 측정한다.
+- `regression.py`는 임시 `sitecustomize`로 unittest와 자식 프로세스에 계측을 추가한다. Python 모드는 확장 사용을 끄고 Rust 모드는 로딩 여부를 확인한다. 이 실행기는 `resource`를 사용하는 Unix 전용이다.
+- `native/media/Cargo.lock`은 확장의 Rust 의존성을 고정한다. 두 도구 모두 루트 프로젝트의 Python 환경을 사용한다.
 
 ## 실행
 
-저장소 루트에서 Python 3.12, Rust/Cargo 및 FFmpeg가 있는 환경을 사용한다.
-실험 당시 Python 3.12.15, Rust 1.100.0, maturin 1.16.0, PyO3 0.30.1을 사용했다.
+저장소 루트에서 Python 3.12, Rust/Cargo, uv 및 FFmpeg를 사용한다.
+Rust를 끈 경우 먼저 `uv run python scripts/install_rust.py`에서 사용을 선택한다.
+`--build-media`는 확장만 다시 빌드하고 기존 사용 설정을 유지한다.
 
 ```sh
-uv venv --python 3.12 experiments/rust-media-validator/.venv
-uv pip install --python experiments/rust-media-validator/.venv/bin/python maturin==1.16.0
-uv export --frozen --no-dev --no-emit-project --output-file /tmp/chzzk-validator-requirements.txt > /dev/null
-uv pip install --python experiments/rust-media-validator/.venv/bin/python --require-hashes -r /tmp/chzzk-validator-requirements.txt
-experiments/rust-media-validator/.venv/bin/maturin build --release --locked --manifest-path experiments/rust-media-validator/Cargo.toml --interpreter experiments/rust-media-validator/.venv/bin/python --out experiments/rust-media-validator/dist
-uv pip install --python experiments/rust-media-validator/.venv/bin/python experiments/rust-media-validator/dist/*.whl
-experiments/rust-media-validator/.venv/bin/python experiments/rust-media-validator/compare.py --random-cases 50000 --seconds 20 --output /tmp/chzzk-validator-benchmark.json
-experiments/rust-media-validator/.venv/bin/python experiments/rust-media-validator/regression.py --backend python --output /tmp/chzzk-validator-python-regression.json
-experiments/rust-media-validator/.venv/bin/python experiments/rust-media-validator/regression.py --backend rust --output /tmp/chzzk-validator-rust-regression.json
+uv sync --locked
+uv run --no-sync python scripts/install_rust.py --build-media
+uv run --no-sync python experiments/rust-media-validator/compare.py --random-cases 50000 --seconds 20 --output /tmp/chzzk-validator-benchmark.json
+uv run --no-sync python experiments/rust-media-validator/regression.py --backend python --output /tmp/chzzk-validator-python-regression.json
+uv run --no-sync python experiments/rust-media-validator/regression.py --backend rust --output /tmp/chzzk-validator-rust-regression.json
 ```
 
 회귀 검사에는 로컬 HTTP 서버를 열 수 있는 환경이 필요하다.

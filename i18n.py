@@ -2007,11 +2007,11 @@ for _key, _texts in _CI_TEXT.items():
 
 _RUST_INSTALL_TEXT = {
     "intro": (
-        "Rust는 선택 기능입니다. 사용을 선택하면 필요한 Rust와 컴파일 도구를 내려받아 설치하고 기능을 빌드합니다. 관리자 권한이나 운영체제의 설치 승인이 필요할 수 있습니다.",
-        "Rust is optional. Enabling it downloads any required Rust/compiler tools and builds the helper. Administrator permission or an operating-system installation confirmation may be needed.",
-        "Rust 是可选功能。启用后会下载并安装所需的 Rust 和编译工具，然后构建助手程序。可能需要管理员权限或操作系统的安装确认。",
-        "Rust 是選用功能。啟用後會下載並安裝所需的 Rust 與編譯工具，再建置輔助程式。可能需要管理員權限或作業系統的安裝確認。",
-        "Rustは任意の機能です。有効にすると必要なRustとコンパイルツールをダウンロード・インストールし、補助プログラムをビルドします。管理者権限やOSでのインストール確認が必要な場合があります。",
+        "Rust는 선택 기능입니다. 사용을 선택하면 필요한 도구를 내려받아 설치하고 방송 감시·보고서 도구와 미디어 조각 검사 확장을 빌드합니다. 관리자 권한이나 운영체제의 설치 승인이 필요할 수 있습니다.",
+        "Rust is optional. Enabling it downloads the required tools and builds the monitoring and reporting helper and the media validation extension. Administrator permission or operating system approval may be needed.",
+        "Rust 是可选功能。启用后会下载并安装所需工具，构建直播监控和报告助手以及媒体分片检查扩展。可能需要管理员权限或操作系统的安装确认。",
+        "Rust 是選用功能。啟用後會下載並安裝所需工具，建置直播監控和報告輔助程式及媒體片段檢查擴充模組。可能需要管理員權限或作業系統的安裝確認。",
+        "Rustは任意の機能です。有効にすると必要なツールをダウンロード・インストールし、配信監視・レポート用の補助プログラムとメディア断片の検証用拡張機能をビルドします。管理者権限やOSでのインストール確認が必要な場合があります。",
     ),
     "prompt": (
         "Rust 기능: 1=사용(자동 설치·빌드), 2=Python만 사용 [기본값: 2]: ",
@@ -2046,11 +2046,32 @@ _RUST_INSTALL_TEXT = {
         "Rust機能のセットアップを完了できませんでした。Pythonで続行します: {error}",
     ),
     "ready": (
-        "Rust 기능의 빌드와 실행 확인을 완료했습니다.",
+        "Rust 방송 감시·보고서 도구의 빌드와 실행 확인을 완료했습니다.",
         "The Rust helper was built and its startup check passed.",
         "Rust 助手程序已构建并通过启动检查。",
         "Rust 輔助程式已建置並通過啟動檢查。",
         "Rust補助プログラムのビルドと起動確認が完了しました。",
+    ),
+    "build_media": (
+        "Rust 미디어 조각 검사 확장만 빌드하고 설치합니다.",
+        "Build and install only the Rust media validation extension.",
+        "仅构建并安装 Rust 媒体分片检查扩展。",
+        "僅建置並安裝 Rust 媒體片段檢查擴充模組。",
+        "Rustのメディア断片検証用拡張機能のみをビルドしてインストールします。",
+    ),
+    "media_ready": (
+        "Rust 미디어 조각 검사 확장을 검증하고 설치했습니다.",
+        "The Rust media validation extension was verified and installed.",
+        "Rust 媒体分片检查扩展已通过验证并安装。",
+        "Rust 媒體片段檢查擴充模組已通過驗證並安裝。",
+        "Rustのメディア断片検証用拡張機能を検証し、インストールしました。",
+    ),
+    "media_failed": (
+        "Rust 미디어 조각 검사 확장을 설치하지 못했습니다. 호환되는 확장이 없으면 Python이 조각을 검사합니다.",
+        "Could not install the Rust media validation extension. Python checks segments if no compatible extension is available.",
+        "无法安装 Rust 媒体分片检查扩展。若无兼容扩展，将由 Python 检查分片。",
+        "無法安裝 Rust 媒體片段檢查擴充模組。若無相容的擴充模組，將由 Python 檢查片段。",
+        "Rustのメディア断片検証用拡張機能をインストールできませんでした。互換性のある拡張機能がない場合はPythonで断片を検証します。",
     ),
     "disabled": (
         "Python만 사용하도록 설정했습니다. 설치 프로그램을 다시 실행하면 Rust 선택을 바꿀 수 있습니다.",

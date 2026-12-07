@@ -13,7 +13,7 @@ from streamlink.plugin.api import validate
 from streamlink.stream.hls import HLSStream
 from hls_continuity import (
     ChzzkContinuityReader, ChzzkM3U8Parser, ContinuitySource, SourcePath,
-    Unavailable, cdn_from_url, parse_timestamp,
+    Unavailable, cdn_from_url, matches_variant, parse_timestamp,
 )
 
 log = logging.getLogger(__name__)
@@ -121,7 +121,8 @@ def source_paths(media):
     for path in list(paths):
         parsed = urlparse(path.url)
         if (not path.history and path.cdn == "korean" and parsed.scheme == "https"
-                and parsed.hostname in {"nvelop-livecloud.pstatic.net", "livecloud.pstatic.net"}
+                and parsed.hostname in {"nvelop-livecloud.pstatic.net", "livecloud.pstatic.net",
+                                        "ex-nlive-streaming.navercdn.com"}
                 and parsed.username is None and parsed.port in (None, 443)):
             url = parsed._replace(netloc="livecloud.akamaized.net").geturl()
             if not any(p.url == url and p.mode == path.mode for p in paths):
@@ -328,8 +329,8 @@ class Chzzk(Plugin):
             log.error(f"This stream is {'for adults only' if adult else 'unavailable'}")
             return None
 
-        streams = {}
         paths = source_paths(media)
+        resume = self.get_option("resume")
         # Resolve the preferred CDN first. A standby query must not delay a
         # usable domestic stream or replace its rendition with the last result.
         for path in paths:
@@ -345,7 +346,7 @@ class Chzzk(Plugin):
                         source_mode=path.mode,
                         source_cdn=path.cdn,
                         start_lookback=self.get_option("start-lookback"),
-                        resume=self.get_option("resume"),
+                        resume=resume,
                         buffer_dir=self.get_option("buffer-dir"),
                         stop_file=self.get_option("stop-file"),
                         time_machine_active=data[8],
@@ -353,14 +354,21 @@ class Chzzk(Plugin):
                 except (StreamError, ValueError):
                     # Signed URLs can occur in the original request exception.
                     continue
-                if hls_streams:
-                    for name, stream in hls_streams.items():
-                        streams.setdefault(name, stream)
-                    break
-        if not streams:
-            log.error("No valid HLS streams found.")
-            return None
-        return streams
+                if not hls_streams:
+                    continue
+                if not resume or resume["live_id"] != self.id or resume["rendition"] == "unknown":
+                    return hls_streams
+                # Master order can reverse the base and _alt labels. Only the
+                # checkpoint's rendition can resume at the requested position.
+                for name, stream in hls_streams.items():
+                    source = getattr(stream, "continuity", None)
+                    if source and source.waiting_for_resume and any(
+                        p.uri == stream.url and matches_variant(p, source.rendition)
+                        for p in stream.multivariant.playlists
+                    ):
+                        return {name.partition("_alt")[0]: stream}
+        log.error("No valid HLS streams found.")
+        return None
 
     def _get_streams(self) -> Optional[Dict[str, HLSStream]]:
         if self.matches["live"]:

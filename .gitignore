@@ -227,3 +227,11 @@ config.json.lock
 # Installation-local Rust choice and compiled helper.
 /native/.disabled
 /native/bin/
+
+# Reproducible profiling runs. Keep the checked-in summary.
+/experiments/rust-profile/glue-results.json
+/experiments/rust-profile/idle-results.json
+/experiments/rust-profile/io/results.json
+/experiments/rust-profile/watch/results.json
+/experiments/rust-profile/report/benchmark-results.json
+/experiments/rust-profile/report/benchmark-results-stdlib.json

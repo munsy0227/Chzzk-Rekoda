@@ -15,6 +15,12 @@ BUFFER_BYTES = 256 * 1024 * 1024
 OWNED_NAME = re.compile(r"[0-9a-f]{64}\.(?:json|bin)|[0-9a-f]{32}\.part")
 
 
+def _media_digest(initialization, media):
+    checksum = hashlib.sha256(initialization)
+    checksum.update(media)
+    return checksum.hexdigest()
+
+
 class BufferFull(Exception):
     def __init__(self, reason='byte_limit'):
         super().__init__(reason)
@@ -132,7 +138,7 @@ class MediaBuffer:
             reason = self.rejection_reason(at, metadata['duration'])
             if reason is not None:
                 raise BufferFull(reason)
-            digest = hashlib.sha256(initialization + media).hexdigest()
+            digest = _media_digest(initialization, media)
             key = hashlib.sha256(json.dumps([self.live_id, self.rendition, metadata['at'],
                                             metadata['duration'], metadata['discontinuity_id'],
                                             digest]).encode()).hexdigest()
@@ -172,10 +178,14 @@ class MediaBuffer:
             path = self.root / (row['key'] + '.bin')
             if path.is_symlink() or path.stat().st_size != row['size']:
                 raise ValueError("Incomplete buffered media")
-            data = path.read_bytes()
-            if hashlib.sha256(data).hexdigest() != row['sha256']:
+            with path.open('rb') as payload:
+                initialization = payload.read(row['init_size'])
+                media = payload.read(row['size'] - row['init_size'])
+                if len(initialization) + len(media) != row['size'] or payload.read(1):
+                    raise ValueError("Incomplete buffered media")
+            if _media_digest(initialization, media) != row['sha256']:
                 raise ValueError("Corrupt buffered media")
-            return data[:row['init_size']], data[row['init_size']:]
+            return initialization, media
 
     def remove(self, key):
         with self.lock:

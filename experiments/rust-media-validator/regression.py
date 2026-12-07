@@ -19,10 +19,11 @@ def install():
     import hls_continuity as continuity
 
     backend = os.environ["CHZZK_VALIDATOR_BACKEND"]
-    if backend == "rust":
-        from rust_media_validator import validate_media as validate
-    else:
-        validate = continuity.validate_media
+    if backend == "python":
+        continuity._rust_validate_media = None
+    elif continuity._rust_validate_media is None:
+        raise RuntimeError("Build the media extension and enable Rust first")
+    validate = continuity.validate_media
     counts = {"pid": os.getpid(), "backend": backend, "calls": 0,
               "bytes": 0, "validation_ns": 0}
 
@@ -32,11 +33,6 @@ def install():
         started = time.perf_counter_ns()
         try:
             return validate(data, is_map)
-        except ValueError as error:
-            if backend != "rust":
-                raise
-            raise continuity.Unavailable(
-                str(error), category="invalid_media") from None
         finally:
             counts["validation_ns"] += time.perf_counter_ns() - started
 

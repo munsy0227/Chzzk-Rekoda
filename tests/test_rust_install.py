@@ -2,9 +2,12 @@
 
 import hashlib
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -266,6 +269,60 @@ class RustInstallTests(unittest.TestCase):
             self.assertEqual(install_rust.main(["--language", "ja"]), 1)
         configure.assert_called_once_with("ja")
 
+    def test_build_media_logs_utf8_with_redirected_cp1252_stdout(self):
+        # Omit the media manifest so the CLI reports failure without starting uv.
+        script = self.root / "scripts" / "install_rust.py"
+        script.parent.mkdir()
+        shutil.copyfile(install_rust.__file__, script)
+        shutil.copyfile(install_rust.BASE_DIR / "i18n.py", self.root / "i18n.py")
+        result = subprocess.run(
+            [sys.executable, str(script), "--build-media"],
+            env={**os.environ, "PYTHONIOENCODING": "cp1252:strict"},
+            capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(result.stdout.decode("utf-8").strip(),
+                         translate(DEFAULT_LANGUAGE, "rust_install.media_failed"))
+
+    def test_build_media_installs_only_verified_extension_and_keeps_marker(self):
+        manifest = self.native / "media" / "Cargo.toml"
+        manifest.parent.mkdir()
+        manifest.touch()
+        marker = self.native / ".disabled"
+        marker.touch()
+        name = "rust_media_validator" + install_rust.EXTENSION_SUFFIXES[-1]
+        installed = self.native / "bin" / name
+        installed.parent.mkdir()
+        installed.write_bytes(b"old")
+
+        def build(_language, args, *, env, **_kwargs):
+            self.assertIn("maturin==1.16.0", args)
+            self.assertIn("--locked", args)
+            self.assertIn("--release", args)
+            self.assertEqual(args[args.index("--manifest-path") + 1], manifest)
+            self.assertEqual(args[args.index("--interpreter") + 1], sys.executable)
+            self.assertEqual(env["CARGO_TARGET_DIR"], str(self.native / "target"))
+            out = args[args.index("--out") + 1]
+            with zipfile.ZipFile(out / "media.whl", "w") as wheel:
+                wheel.writestr(f"rust_media_validator/{name}", b"new")
+                wheel.writestr("rust_media_validator/__init__.py", b"ignored")
+
+        with patch.object(install_rust, "BASE_DIR", self.root), \
+                patch.object(install_rust, "_command", side_effect=build), \
+                patch.object(install_rust, "_say"), \
+                patch.object(install_rust, "_probe_media") as probe, \
+                patch.object(install_rust, "configure_rust") as configure:
+            probe.side_effect = subprocess.CalledProcessError(1, ["probe"])
+            self.assertEqual(install_rust.main(["--build-media"]), 1)
+            self.assertEqual(installed.read_bytes(), b"old")
+            probe.side_effect = None
+            self.assertEqual(install_rust.main(["--build-media"]), 0)
+            self.assertEqual(installed.read_bytes(), b"new")
+            self.assertEqual(list(installed.parent.iterdir()), [installed])
+            self.assertTrue(marker.exists())
+            configure.assert_not_called()
+
     def test_missing_linux_rust_uses_system_package_tools_without_rustup(self):
         commands = []
         paths = {"cargo": Path("/usr/bin/cargo"), "rustc": Path("/usr/bin/rustc")}
@@ -458,8 +515,12 @@ class RustInstallTests(unittest.TestCase):
         disabled.touch()
         self.installed_binary.parent.mkdir(parents=True)
         self.installed_binary.write_bytes(b"old-helper")
+        (self.native / "media").mkdir()
+        (self.native / "media" / "Cargo.toml").touch()
 
         def command(_language, args, **_kwargs):
+            if args[0] == "uv":
+                raise subprocess.CalledProcessError(1, args)
             if "build" in args:
                 self.binary.parent.mkdir(parents=True, exist_ok=True)
                 self.binary.write_bytes(b"new-helper")
@@ -474,9 +535,10 @@ class RustInstallTests(unittest.TestCase):
                              return_value={"cargo": Path("cargo"), "rustc": Path("rustc")}), \
                 patch.object(install_rust, "_command", side_effect=command), \
                 patch.object(install_rust, "_probe_binary"), \
-                patch.object(install_rust, "_say"):
+                patch.object(install_rust, "_say") as say:
             self.assertTrue(install_rust.configure_rust("en", root=self.root))
 
+        say.assert_any_call("en", "media_failed")
         self.assertFalse(disabled.exists())
         self.assertEqual(self.installed_binary.read_bytes(), b"new-helper")
 

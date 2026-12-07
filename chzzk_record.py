@@ -1478,19 +1478,21 @@ def format_size(size_bytes: float) -> str:
 def recording_output_size(progress: Dict[str, Any]) -> int:
     """FFmpeg's segment muxer reports total_size=N/A; measure its files."""
     template = progress.get("segment_template")
-    if template:
-        paths = segment_output_files(Path(progress["output_dir"]), template)
-    elif progress.get("output_path"):
-        paths = [Path(progress["output_path"])]
-    else:
+    try:
+        if not template:
+            path = progress.get("output_path")
+            return Path(path).stat().st_size if path else 0
+        # Progress needs a sum, not the sorted list used by finalization.
+        pattern = segment_template_regex(template)
+        total = 0
+        with os.scandir(progress["output_dir"]) as entries:
+            for entry in entries:
+                if pattern.match(entry.name):
+                    with contextlib.suppress(FileNotFoundError):
+                        total += entry.stat().st_size
+        return total
+    except FileNotFoundError:
         return 0
-    total = 0
-    for path in paths:
-        try:
-            total += path.stat().st_size
-        except FileNotFoundError:
-            continue  # Finalization may rename a file between list and stat.
-    return total
 
 
 time_pattern = re.compile(r"(\d+):(\d+):(\d+)\.(\d+)")
@@ -2498,12 +2500,16 @@ async def record_stream(
                     streamlink_retry_delay: Optional[int] = None
                     attempt_started_at = time.monotonic()
                     try:
-                        # Start streamlink process
+                        # On resume the plugin exposes the checkpoint's rendition
+                        # under its base name even if the master changed order.
+                        stream_name = plan["stream"]
+                        if continuity.resume and continuity.resume["rendition"] != "unknown":
+                            stream_name = stream_name.partition("_alt")[0]
                         streamlink_cmd = [
                             console_python(), "-m", "streamlink",
                             "--stdout",
                             stream_url,
-                            plan["stream"],
+                            stream_name,
                             *continuity.arguments(record_previous_hour),
                             '--chzzk-buffer-dir',
                             media_buffer_directory.name if media_buffer_directory is not None else '-',

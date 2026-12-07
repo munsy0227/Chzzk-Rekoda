@@ -86,6 +86,10 @@ def parse_event(line):
                 or (start is not None and datetime.fromisoformat(end) <= datetime.fromisoformat(start))):
             return None
     if event["kind"] == "diagnostic":
+        for key, allowed in (("cdn", ("korean", "akamai", "unknown")),
+                             ("mode", ("hls", "llhls")), ("playlist", ("entry", "variant"))):
+            if key in event and event[key] not in allowed:
+                return None
         if (any(not isinstance(event.get(key), str) for key in ("stage", "role", "category"))
                 or event["stage"] not in {"manifest", "api", "initialization", "media"}
                 or event.get("role") not in {"current", "history", "primary", "alternate"}
@@ -121,7 +125,8 @@ def parse_event(line):
         "recovery_started": {"at"}, "recovery_completed": {"at"},
         "gap": {"from", "to", "reason"},
         "boundary": {"reason", "resume_from", "after_gap", "recovery_deadline"},
-        "diagnostic": {"stage", "role", "category", "status", "sequence", "at"},
+        "diagnostic": {"stage", "role", "category", "status", "sequence", "at",
+                       "cdn", "mode", "playlist"},
         'recovery_snapshot': {'observed_at', 'lookup_at', 'cdn', 'mode', 'role', 'result', 'lookup_result', 'elapsed_ms',
                               'window_from', 'window_to', 'target', 'recovery_deadline', 'buffered_count', 'buffered_bytes',
                               'buffer_reason'},
@@ -220,8 +225,9 @@ class RecordingContinuity:
         if kind == "diagnostic":
             # Keep only validated, URL-free fields even if a child supplies
             # additional JSON properties containing exception text.
-            details = {key: event.get(key) for key in (
-                "stage", "role", "category", "status", "sequence", "at")}
+            details = {key: event[key] for key in (
+                "stage", "role", "category", "status", "sequence", "at",
+                "cdn", "mode", "playlist") if key in event}
             return "record.continuity_diagnostic", {"details": json.dumps(details)}, False
         if kind == 'recovery_snapshot':
             details = {key: value for key, value in event.items()
