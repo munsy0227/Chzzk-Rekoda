@@ -6,6 +6,10 @@ Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under 
 
 ## 2026-12-23
 
+### Use standard JSON and protect login cookies
+
+Replaced `orjson`, the dependency behind three Dependabot alerts, with the standard library’s `json` module. Quality discovery and recording pass cookies to Streamlink over standard input. The recorder now checks playback access for age-restricted streams. Verified public recordings with and without login and an age-restricted recording with login.
+
 ### Switch to GPL-3.0-only
 
 GPL-3.0-only applies to the program as a whole from this change onward. The MIT notice for earlier releases remains in `NOTICE-MIT`. Verified the Python and Rust package metadata and the separate OFL notice for the fonts.

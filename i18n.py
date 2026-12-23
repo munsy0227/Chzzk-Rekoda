@@ -1888,6 +1888,13 @@ for _language, _label in zip(SUPPORTED_LANGUAGES, _GUI_TEXT["previous_hour"], st
     TRANSLATIONS[_language]["gui.cli_recording_menu"] = TRANSLATIONS[_language]["gui.cli_recording_menu"].replace("\n0.", "\n6. " + _label + "\n0.")
 
 _CONTINUITY_TEXT = {
+    "adult_access_required": (
+        "'{channel_name}'의 연령 제한 방송을 재생할 수 없습니다. 네이버 로그인과 성인 인증 상태를 확인하세요.",
+        "Cannot play the age-restricted stream on '{channel_name}'. Check your NAVER login and age verification.",
+        "无法播放「{channel_name}」的年龄限制直播。请检查 NAVER 登录和年龄认证状态。",
+        "無法播放「{channel_name}」的年齡限制直播。請檢查 NAVER 登入和年齡驗證狀態。",
+        "「{channel_name}」の年齢制限付き配信を再生できません。NAVER のログイン状態と年齢認証をご確認ください。",
+    ),
     "recovery_restart": ("{channel_name}: 출력이 중단되어 {at} 재개 위치와 복구 기한을 보존하고 새 파일에서 복구를 이어갑니다.", "{channel_name}: output stopped; preserving resume position {at} and the recovery deadline in a new file.", "{channel_name}：输出停止；保留恢复位置 {at} 和恢复期限，在新文件中继续恢复。", "{channel_name}：輸出停止；保留續錄位置 {at} 和復原期限，在新檔案中繼續復原。", "{channel_name}: 出力が停止したため、再開位置 {at} と復旧期限を保持し、新しいファイルで復旧を続けます。"),
     "continuity_report_help": ("녹화 연속성 이벤트를 JSONL 보고서에 저장합니다.", "Save recording continuity events to a JSONL report.", "将录制连续性事件保存到 JSONL 报告。", "將錄製連續性事件儲存到 JSONL 報告。", "録画の連続性イベントをJSONLレポートに保存します。"),
     "continuity_report_collision": ("보고서 경로는 설정 파일이나 로그 파일과 달라야 합니다.", "The report path must differ from the config and log paths.", "报告路径必须与配置和日志路径不同。", "報告路徑必須與設定和日誌路徑不同。", "レポートのパスは設定やログのパスと異なる必要があります。"),

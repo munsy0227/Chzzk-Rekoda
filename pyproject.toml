@@ -10,7 +10,6 @@ dependencies = [
     "aiofiles",
     "aiohttp",
     "dnspython>=2.8.0",
-    "orjson",
     "rich",
     "selenium>=4.6",
     "streamlink",

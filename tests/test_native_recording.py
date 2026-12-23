@@ -95,6 +95,16 @@ class NativeRecordingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(native.live.await_count, 2)
         session.get.assert_not_called()
 
+    async def test_age_restricted_recording_requires_playback_info(self):
+        for media in (None, "{}"):
+            data = {"content": {"status": "OPEN", "adult": True, "livePlaybackJson": media}}
+            for native in (None, Mock(available=True, live=AsyncMock(return_value=data))):
+                session, _ = self.make_session(data)
+                status, _ = await recorder.get_live_info(
+                    self.channel, self.headers, self.cookies, session, native=native
+                )
+                self.assertEqual(status, "OPEN" if media else "ADULT_ACCESS_REQUIRED")
+
     async def test_unavailable_native_falls_back_to_http_once(self):
         session, response = self.make_session({"content": {"status": "CLOSE"}})
         native = Mock(available=False)
@@ -113,6 +123,7 @@ class NativeRecordingTests(unittest.IsolatedAsyncioTestCase):
         session.get.assert_called_once_with(
             recorder.LIVE_DETAIL_API.format(channel_id=self.channel["id"]),
             headers=self.headers,
+            allow_redirects=False,
         )
         response.json.assert_awaited_once_with()
 

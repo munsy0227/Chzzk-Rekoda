@@ -11,21 +11,6 @@ sys.path.insert(0, str(ROOT))
 import continuity_report  # noqa: E402
 
 
-class OrjsonShim:
-    """The JSON operations exercised by summarize and parse_event."""
-
-    def __init__(self, backend):
-        self.backend = backend
-
-    def loads(self, value):
-        if isinstance(value, str):
-            value = value.encode("utf-8")
-        return self.backend.loads(value)
-
-    def dumps(self, value):
-        return self.backend.dumps(value).decode("utf-8")
-
-
 def process_memory_kib():
     values = {}
     for line in (
@@ -39,16 +24,8 @@ def process_memory_kib():
 
 def main():
     source_path, summary_path = map(Path, sys.argv[1:3])
-    backend_name = sys.argv[3] if len(sys.argv) > 3 else "stdlib"
-    if backend_name == "orjson":
-        import orjson
-        import recording_continuity
-
-        shim = OrjsonShim(orjson)
-        continuity_report.json = shim
-        recording_continuity.json = shim
-    elif backend_name != "stdlib":
-        raise ValueError(f"unknown JSON backend: {backend_name}")
+    if sys.argv[3:] not in ([], ["stdlib"]):
+        raise ValueError("only the standard JSON backend is supported")
     summarize = continuity_report.summarize
     started_wall = time.perf_counter_ns()
     started_cpu = time.process_time_ns()

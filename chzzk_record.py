@@ -2,7 +2,9 @@ import asyncio
 import collections
 import contextlib
 import hashlib
+import json
 import logging
+import math
 import os
 import platform
 import re
@@ -20,9 +22,8 @@ from urllib.parse import urlparse
 
 import aiofiles
 import aiohttp
-import orjson
 
-from config_store import normalize_h264_settings
+from config_store import AUTH_COOKIE_NAMES, normalize_h264_settings, sanitize_cookie
 from process_utils import console_python, hidden_process_kwargs, terminal_display_mode
 from encoding_h264 import build_h264_encoding_args, probe_h264_encoder
 from recording_options import (
@@ -101,12 +102,31 @@ language_cache_mtime_ns: Optional[int] = None
 language_cache_value = DEFAULT_LANGUAGE
 
 
-# Helper function to load log_enabled
+def _finite_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite JSON number")
+    return number
+
+
+def _load_json(data: bytes | bytearray) -> Any:
+    # Keep the recorder's UTF-8 and finite-number requirements on stdlib json.
+    text = data.decode("utf-8")
+    try:
+        result = json.loads(text, parse_float=_finite_float, parse_constant=_finite_float)
+    except RecursionError:
+        raise ValueError("JSON nesting limit exceeded") from None
+    if "\\ud" in text or "\\uD" in text:
+        # Escaped unpaired surrogates would fail later when writing UTF-8.
+        json.dumps(result, ensure_ascii=False).encode("utf-8")
+    return result
+
+
 def load_config_sync() -> Dict[str, Any]:
     if os.path.exists(CONFIG_FILE_PATH):
         try:
             with open(CONFIG_FILE_PATH, "rb") as f:
-                config = orjson.loads(f.read())
+                config = _load_json(f.read())
                 return config if isinstance(config, dict) else {}
         except Exception:
             pass
@@ -408,11 +428,6 @@ def normalize_encoder_preset(encoder: str, value: Any) -> str:
     if encoder == "hevc_amf" and "fast" in preset:
         return "speed"
     return preset if preset in options else default
-
-
-def sanitize_cookie_value(value: Any) -> str:
-    text = CONTROL_CHARS_REMOVER.sub("", str(value or ""))
-    return text.replace(";", "").strip()
 
 
 def sanitize_filename_component(value: Any, fallback: str = "untitled") -> str:
@@ -762,14 +777,10 @@ class RecordingProcessSandbox:
                                 timeout=STREAMLINK_SHUTDOWN_TIMEOUT_SECONDS - STREAMLINK_COOPERATIVE_STOP_SECONDS)
 
     async def start_streamlink(
-        self, command: List[str]
+        self, command: List[str], cookies: Dict[str, str]
     ) -> asyncio.subprocess.Process:
-        self.stream_process = await create_isolated_subprocess_exec(
-            *command,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=streamlink_subprocess_env(),
+        self.stream_process = await start_streamlink_process(
+            command, cookies, stderr=asyncio.subprocess.PIPE
         )
         return self.stream_process
 
@@ -880,6 +891,9 @@ async def read_log_stream(
                         log_message(tr(key, channel_name=channel_name, **fields))
                 continue
             line_str = re.sub(
+                r"""(?i)\b(NID_AUT|NID_SES)\b["']?\s*[:=].*""", r"\1=***", line_str
+            )
+            line_str = re.sub(
                 r"https?://[^\s\"']+",
                 lambda match: "[URL " + (urlparse(match[0]).hostname or "") + "]",
                 line_str,
@@ -922,10 +936,10 @@ async def load_json_async(file_path: Path) -> Any:
     try:
         async with aiofiles.open(file_path, "rb") as file:
             content = await file.read()
-            return orjson.loads(content)
+            return _load_json(content)
     except FileNotFoundError:
         return None
-    except orjson.JSONDecodeError as e:
+    except ValueError as e:
         logger.error(tr("record.json_decode_error", file_path=file_path, error=e))
         return None
     except Exception as e:
@@ -1047,22 +1061,16 @@ async def load_settings() -> (
 
 
 def cookie_header_from(cookies: Dict[str, str]) -> str:
-    nid_aut = sanitize_cookie_value(cookies.get("NID_AUT", ""))
-    nid_ses = sanitize_cookie_value(cookies.get("NID_SES", ""))
-    return f"NID_AUT={nid_aut}; NID_SES={nid_ses}"
+    return "; ".join(f"{k}={sanitize_cookie(cookies.get(k))}" for k in AUTH_COOKIE_NAMES)
 
 
 def has_auth_cookies(cookies: Dict[str, str]) -> bool:
-    return all(
-        sanitize_cookie_value(cookies.get(name, ""))
-        for name in ("NID_AUT", "NID_SES")
-    )
+    return all(sanitize_cookie(cookies.get(name)) for name in AUTH_COOKIE_NAMES)
 
 
-def get_auth_headers(cookies: Dict[str, str]) -> Dict[str, str]:
+def common_headers() -> Dict[str, str]:
     return {
         "User-Agent": "Mozilla/5.0 (X11; Unix x86_64)",
-        "Cookie": cookie_header_from(cookies),
         "Origin": "https://chzzk.naver.com",
         "DNT": "1",
         "Sec-GPC": "1",
@@ -1071,34 +1079,44 @@ def get_auth_headers(cookies: Dict[str, str]) -> Dict[str, str]:
     }
 
 
-def streamlink_http_header_args(cookies: Dict[str, str]) -> List[str]:
-    headers = [f"Cookie={cookie_header_from(cookies)}"]
-    headers.extend(
-        [
-            "User-Agent=Mozilla/5.0 (X11; Unix x86_64)",
-            "Origin=https://chzzk.naver.com",
-            "DNT=1",
-            "Sec-GPC=1",
-            "Connection=keep-alive",
-            "Referer=",
-        ]
-    )
+def get_auth_headers(cookies: Dict[str, str]) -> Dict[str, str]:
+    return {**common_headers(), "Cookie": cookie_header_from(cookies)}
 
-    args = []
-    for header in headers:
-        args.extend(["--http-header", header])
-    return args
+
+async def start_streamlink_process(
+    command: List[str], cookies: Dict[str, str], *, stderr: int
+) -> asyncio.subprocess.Process:
+    # A user's global Streamlink config or plugin cache may supply unrelated cookies.
+    args = [*command, "--no-config", "--no-plugin-cache", "--no-plugin-sideloading"]
+    for name, value in common_headers().items():
+        args.extend(["--http-header", f"{name}={value}"])
+    auth = {key: sanitize_cookie(cookies.get(key)) for key in AUTH_COOKIE_NAMES}
+    authenticated = all(auth.values())
+    if authenticated:
+        args.append("--chzzk-auth-stdin")
+    process = await create_isolated_subprocess_exec(
+        *args,
+        stdin=asyncio.subprocess.PIPE if authenticated else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=stderr, env=streamlink_subprocess_env(),
+    )
+    if authenticated:
+        try:
+            process.stdin.write(json.dumps(auth).encode("ascii"))
+            process.stdin.close()
+            async with asyncio.timeout(10):
+                await process.stdin.wait_closed()
+        except BaseException:
+            await terminate_process(process, "streamlink")
+            raise
+    return process
 
 
 async def get_session_cookies() -> Dict[str, str]:
     config = await load_config_async()
     cookies = config.get("cookies", {})
     if not isinstance(cookies, dict):
-        return {"NID_AUT": "", "NID_SES": ""}
-    return {
-        "NID_AUT": sanitize_cookie_value(cookies.get("NID_AUT", "")),
-        "NID_SES": sanitize_cookie_value(cookies.get("NID_SES", "")),
-    }
+        cookies = {}
+    return {key: sanitize_cookie(cookies.get(key)) for key in AUTH_COOKIE_NAMES}
 
 
 async def get_live_info(
@@ -1119,7 +1137,9 @@ async def get_live_info(
                 logger.warning(tr("record.native_fallback"))
         if data is None:
             async with session.get(
-                LIVE_DETAIL_API.format(channel_id=channel["id"]), headers=headers
+                LIVE_DETAIL_API.format(channel_id=channel["id"]),
+                headers=headers,
+                allow_redirects=False,
             ) as response:
                 response.raise_for_status()
                 data = await response.json()
@@ -1143,6 +1163,12 @@ async def get_live_info(
                 channel_name=channel.get("name", tr("common.unknown")),
             ))
             return "MEMBER_ONLY_ACCESS_REQUIRED", {}
+        if status == "OPEN" and content.get("adult") and not content.get("livePlaybackJson"):
+            logger.warning(tr(
+                "record.adult_access_required",
+                channel_name=channel.get("name", tr("common.unknown")),
+            ))
+            return "ADULT_ACCESS_REQUIRED", {}
         if status == "CLOSE":
             logger.info(tr(
                 "record.channel_not_live",
@@ -1222,14 +1248,13 @@ def save_original_title(media_path: Path, title: str) -> None:
 
 async def discover_stream_qualities(stream_url, cookies, ffmpeg_path):
     """Read Streamlink's actual quality names without exposing stream URLs."""
-    process = await create_isolated_subprocess_exec(
+    command = [
         console_python(), "-m", "streamlink", "--json", stream_url,
         "--plugin-dirs", str(PLUGIN_DIR_PATH),
         "--ffmpeg-ffmpeg", str(ffmpeg_path),
-        *streamlink_http_header_args(cookies),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        env=streamlink_subprocess_env(),
+    ]
+    process = await start_streamlink_process(
+        command, cookies, stderr=asyncio.subprocess.DEVNULL
     )
     try:
         async with asyncio.timeout(30):
@@ -1241,7 +1266,7 @@ async def discover_stream_qualities(stream_url, cookies, ffmpeg_path):
             await process.wait()
         if process.returncode:
             raise ValueError("quality_unavailable")
-        payload = orjson.loads(data)
+        payload = _load_json(data)
         if not isinstance(payload, dict) or not isinstance(payload.get("streams"), dict):
             raise ValueError("quality_unavailable")
         return list(payload["streams"])
@@ -2364,7 +2389,6 @@ async def record_stream(
                             runtime_hevc_failures.clear()
                             runtime_h264_failures.clear()
 
-                        if status != "OPEN":
                             logger.info(
                                 tr("record.waiting_live", channel_name=channel_name)
                             )
@@ -2526,7 +2550,6 @@ async def record_stream(
                             str(PLUGIN_DIR_PATH),
                             "--stream-segment-threads",
                             str(min(10, stream_segment_threads)),
-                            *streamlink_http_header_args(cookies),
                             "--ffmpeg-ffmpeg",
                             str(ffmpeg_path),
                             "--ffmpeg-copyts",
@@ -2537,7 +2560,7 @@ async def record_stream(
                         ]
 
                         stream_process = await active_attempt.start_streamlink(
-                            streamlink_cmd
+                            streamlink_cmd, cookies
                         )
                         if stream_process.stdout is None:
                             raise RuntimeError("streamlink stdout pipe was not created")

@@ -2,6 +2,7 @@ import logging
 import base64
 import json
 import re
+import sys
 from http.cookies import SimpleCookie
 from typing import Any, Dict, Tuple, Union, TypedDict, Optional, List
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from streamlink.plugin import Plugin, pluginargument, pluginmatcher
 from streamlink.exceptions import StreamError
 from streamlink.plugin.api import validate
 from streamlink.stream.hls import HLSStream
+from config_store import AUTH_COOKIE_NAMES, sanitize_cookie
 from hls_continuity import (
     ChzzkContinuityReader, ChzzkM3U8Parser, ContinuitySource, SourcePath,
     Unavailable, cdn_from_url, matches_variant, parse_timestamp,
@@ -269,6 +271,7 @@ class ChzzkAPI:
 @pluginargument("resume", type=resume_option, default=None)
 @pluginargument("buffer-dir", type=str, default=None)
 @pluginargument("stop-file", type=str, default=None)
+@pluginargument("auth-stdin", action="store_true")
 class Chzzk(Plugin):
     """
     Plugin for Chzzk live streams.
@@ -278,6 +281,14 @@ class Chzzk(Plugin):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+        if self.get_option("auth-stdin"):
+            # Never attach NAVER credentials to third-party playlist or segment requests.
+            cookies = json.load(sys.stdin.buffer)
+            for name in AUTH_COOKIE_NAMES:
+                self.session.http.cookies.set(
+                    name, sanitize_cookie(cookies[name]),
+                    domain="api.chzzk.naver.com", path="/service/", secure=True,
+                )
         self._api = ChzzkAPI(self.session)
         self.author: Optional[str] = None
         self.category: Optional[str] = None

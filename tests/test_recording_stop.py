@@ -323,7 +323,7 @@ class RealStopTests(unittest.IsolatedAsyncioTestCase):
             pipe_started = asyncio.Event()
             original_pipe = recorder.pipe_stream_to_stdin
 
-            async def start(sandbox, command):
+            async def start(sandbox, command, cookies):
                 commands.append(command)
                 settings = dict(url=urls['primary'], marker=str(marker), mode=mode,
                                 history=urls.get('history'), akamai=urls.get('akamai'),

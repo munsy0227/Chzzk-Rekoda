@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
@@ -11,10 +12,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-PYTHON = Path("/tmp/chzzk-rust-env/bin/python")
-DEFAULT_RUST = Path(
-    "/tmp/chzzk-profile-report-target/release/continuity-report-rust"
-)
+CANDIDATES = ("python", "rust")
+DEFAULT_RUST = HERE / "target/release/continuity-report-rust"
 EXISTING_REPORT = (
     ROOT / ".cache/rust-live-test-20261115-002510/continuity.jsonl"
 )
@@ -139,17 +138,14 @@ def write_report(path, checkpoints, *, malformed=True, incomplete=False):
             target.write("\n")
 
 
-def run_candidate(kind, executable, source, output):
-    if kind in {"python", "python_orjson"}:
-        command = [
-            str(PYTHON),
-            str(HERE / "python_runner.py"),
-            str(source),
-            str(output),
-            "orjson" if kind == "python_orjson" else "stdlib",
-        ]
+def run_candidate(kind, rust_bin, source, output):
+    if kind == "python":
+        command = [sys.executable, str(HERE / "python_runner.py")]
+    elif kind == "rust":
+        command = [str(rust_bin)]
     else:
-        command = [str(executable), str(source), str(output)]
+        raise ValueError(f"unknown candidate: {kind}")
+    command.extend([str(source), str(output)])
     started = time.perf_counter_ns()
     process = subprocess.Popen(
         command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
@@ -196,13 +192,9 @@ def compare(source, rust_bin):
     ) as temporary:
         folder = Path(temporary)
         expected = None
-        for kind, executable in (
-            ("python", None),
-            ("python_orjson", None),
-            ("rust", rust_bin),
-        ):
+        for kind in CANDIDATES:
             output = folder / f"{kind}.json"
-            result, _ = run_candidate(kind, executable, source, output)
+            result, _ = run_candidate(kind, rust_bin, source, output)
             if expected is None:
                 expected = result
             elif result != expected:
@@ -214,27 +206,11 @@ def compare(source, rust_bin):
 
 
 def self_check(rust_bin):
-    if not PYTHON.is_file():
-        raise FileNotFoundError(
-            f"Python 3.12 environment is missing: {PYTHON}"
-        )
-    try:
-        subprocess.run(
-            [str(PYTHON), "-c", "import orjson"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
-    except subprocess.CalledProcessError as error:
-        raise RuntimeError(
-            "orjson is unavailable in the Python 3.12 environment"
-        ) from error
     if not rust_bin.is_file():
         raise FileNotFoundError(f"Build the Rust candidate first: {rust_bin}")
-    if not EXISTING_REPORT.is_file():
-        raise FileNotFoundError(
-            f"Recorded report is missing: {EXISTING_REPORT}"
-        )
-    actual = compare(EXISTING_REPORT, rust_bin)
+    actual = (
+        compare(EXISTING_REPORT, rust_bin) if EXISTING_REPORT.is_file() else None
+    )
     cases = []
     with tempfile.TemporaryDirectory(
         prefix="continuity-fixtures-", dir=HERE
@@ -257,7 +233,9 @@ def self_check(rust_bin):
 
 
 def benchmark(rust_bin, rounds, output_path):
-    datasets = [("recorded", EXISTING_REPORT)]
+    datasets = []
+    if EXISTING_REPORT.is_file():
+        datasets.append(("recorded", EXISTING_REPORT))
     temp_context = tempfile.TemporaryDirectory(
         prefix="continuity-bench-", dir=HERE
     )
@@ -268,19 +246,17 @@ def benchmark(rust_bin, rounds, output_path):
         datasets.append((f"synthetic-{count}", path))
     results = []
     for label, source in datasets:
-        candidates = ("python", "python_orjson", "rust")
-        samples = {kind: [] for kind in candidates}
+        samples = {kind: [] for kind in CANDIDATES}
         candidate_order = []
         for repetition in range(rounds):
-            offset = repetition % len(candidates)
-            order = list(candidates[offset:] + candidates[:offset])
+            offset = repetition % len(CANDIDATES)
+            order = list(CANDIDATES[offset:] + CANDIDATES[:offset])
             candidate_order.append(order)
             oracle = None
             for kind in order:
                 output = folder / f"{label}-{kind}-{repetition}.json"
-                executable = rust_bin if kind == "rust" else None
                 summary, sample = run_candidate(
-                    kind, executable, source, output
+                    kind, rust_bin, source, output
                 )
                 samples[kind].append(sample)
                 if oracle is None:
@@ -302,9 +278,9 @@ def benchmark(rust_bin, rounds, output_path):
         "schema_version": 1,
         "scope": (
             "whole NDJSON input -> summary JSON; Python stdlib is oracle, "
-            "orjson replaces module-local loads/dumps only, Rust ports the report path"
+            "Rust ports the report path"
         ),
-        "candidates": ["python", "python_orjson", "rust"],
+        "candidates": CANDIDATES,
         "units": {
             "wall": "nanoseconds",
             "cpu": {
@@ -335,7 +311,7 @@ def main():
     parser.add_argument(
         "--self-check",
         action="store_true",
-        help="compare real and generated reports without timing benchmark rounds",
+        help="compare generated reports and the recorded report if available",
     )
     parser.add_argument(
         "--benchmark",

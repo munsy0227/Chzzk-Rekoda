@@ -6,6 +6,10 @@
 
 ## 2026-12-23
 
+### 使用標準 JSON 並保護登入 Cookie
+
+以標準函式庫的 `json` 模組取代涉及三則 Dependabot 警示的 `orjson`。查詢畫質與錄製時透過標準輸入將 Cookie 傳給 Streamlink，並檢查年齡限制直播的播放權限。已分別驗證未登入和登入時錄製公開直播，以及登入時錄製年齡限制直播。
+
 ### 改用 GPL-3.0-only
 
 自本次變更起，整個程式採用 GPL-3.0-only。先前 MIT 版本的聲明保留於 `NOTICE-MIT`。已核對 Python 與 Rust 套件的中繼資料及字型單獨適用的 OFL 聲明。

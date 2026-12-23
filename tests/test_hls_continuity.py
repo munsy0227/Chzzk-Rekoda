@@ -2028,7 +2028,7 @@ class RecorderIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     return "CLOSE", {}
                 return "OPEN", {"liveId": 1, "liveTitle": "test recording"}
 
-            async def start_streamlink(sandbox, command):
+            async def start_streamlink(sandbox, command, cookies):
                 commands.append(command)
                 if mode == 'buffer_gap' and len(commands) == 2:
                     for prefix in ('primary', 'continued'):
