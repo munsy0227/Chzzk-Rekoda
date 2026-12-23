@@ -260,6 +260,18 @@ class RecordingCITests(unittest.TestCase):
             runner.force_stop_tree(SimpleNamespace(pid=321))
         self.assertEqual(run.call_args.args[0], ['taskkill', '/PID', '321', '/T', '/F'])
 
+    def test_partial_recordings_count_only_for_progress(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            partials = {"live.ts.part", "live.mkv.part", "live.webm.part"}
+            for name in partials | {"unrelated.part"}:
+                (root / name).write_bytes(b"media")
+            active = runner.recording_files(root, include_partial=True)
+            self.assertEqual({path.name for path, _ in active}, partials)
+            self.assertFalse(list(runner.recording_files(root)))
+            runner.prune_recordings(root, (root / "live.ts.part").stat().st_mtime + 901)
+            self.assertTrue(all((root / name).exists() for name in partials))
+
     def test_janitor_keeps_reports_nonmedia_and_fresh_recordings(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

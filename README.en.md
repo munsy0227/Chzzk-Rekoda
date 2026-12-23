@@ -114,6 +114,7 @@ The GUI normally hides its command window. A separate console opens only for log
 - **Recording settings → Basic recording → Record the previous hour** is off by default. Enable it to start with up to one hour actually available; channel editing offers inheritance, on and off.
 - It applies to the next recording start and does not replay history on automatic reconnects.
 - The time-machine button and CDN retention can differ: only ten minutes, or no history, may be available. Unavailable history is reported and recording falls back to live.
+- The available history can vary by quality on the same stream. If a lower quality only gives you the last few seconds, try 720p60 or 1080p60 when available.
 - In the CLI, use **Recording and quality → option 6** for the global setting and **Channels → option 4** for channel overrides.
 
 </details>

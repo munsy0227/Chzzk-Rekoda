@@ -326,6 +326,8 @@ class Preview(QObject):
         self.data.clear()
         self.active_generation = self.generation
         seconds = max(0, float(self.target.get("preview_seconds", 0)))
+        # A TS seek can skip the only keyframe in a short recording.
+        preroll = min(seconds, 3) if path.name.endswith((".ts", ".ts.part")) else 0
         self.process.start(
             executable,
             [
@@ -336,9 +338,11 @@ class Preview(QObject):
                 "-threads",
                 "1",
                 "-ss",
-                f"{seconds:.3f}",
+                f"{seconds - preroll:.3f}",
                 "-i",
                 str(path),
+                "-ss",
+                f"{preroll:.3f}",
                 "-map",
                 "0:v:0",
                 "-frames:v",

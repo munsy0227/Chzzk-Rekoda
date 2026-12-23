@@ -6,6 +6,10 @@ Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under 
 
 ## 2026-12-23
 
+### Fix recording progress checks and TS previews
+
+Fixed false stall reports for unsplit recordings and missing previews for short TS files. Documented how quality affects the available history when recording the previous hour. Verified Python-only and Rust-enabled tests and GUI previews on Linux. CI runs separate Windows and macOS installer checks.
+
 ### Use standard JSON and protect login cookies
 
 Replaced `orjson`, the dependency behind three Dependabot alerts, with the standard library’s `json` module. Quality discovery and recording pass cookies to Streamlink over standard input. The recorder now checks playback access for age-restricted streams. Verified public recordings with and without login and an age-restricted recording with login.

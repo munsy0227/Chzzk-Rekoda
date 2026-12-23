@@ -1,6 +1,6 @@
 # 프로젝트 작업 지식
 
-Rust 검사와 녹화 복구 경로는 2026-12-06에 확인했다. 작업 전에는 현재 코드와 Git 상태를 다시 확인한다.
+녹화 인증, 과거 구간 불러오기와 Rust 연동은 2026-12-23에 확인했다. 작업 전에는 현재 코드와 Git 상태를 다시 확인한다.
 
 ## 지침과 메모 위치
 
@@ -12,6 +12,10 @@ Rust 검사와 녹화 복구 경로는 2026-12-06에 확인했다. 작업 전에
 - 날짜별 업데이트 기록은 루트 `CHANGELOG.md` 및 4개 언어 대응 문서에서 관리한다. 한국 시간 날짜별로 모든 커밋과 함께 갱신하며 세부 근거는 `worklogs/`에 남긴다. [관리 및 최종 개선 기록](worklogs/2026-10-12-final-recording-merge.md)을 참고한다.
 
 ## 현재 코드 구조
+
+- 2026-12-23 변경분부터 프로그램 전체에 `GPL-3.0-only`를 적용한다. 이전 MIT 배포본의 고지는 `NOTICE-MIT`에, 글꼴 라이선스는 글꼴 디렉터리에 보존한다. [보안·라이선스와 녹화 검증 기록](worklogs/2026-12-23-security-recording.md)
+- `chzzk_record.py:_load_json`은 표준 `json`으로 UTF-8 설정과 화질 응답을 읽는다. `start_streamlink_process`는 화질 조회와 실제 녹화 모두에서 인증 쿠키 두 개를 표준 입력으로 전달한다. `plugin/chzzk.py`는 HTTPS의 `api.chzzk.naver.com/service/`에만 쿠키를 설정한다. 연령 제한으로 재생 정보가 없을 때는 `ADULT_ACCESS_REQUIRED`를 반환한다.
+- 과거 구간은 같은 방송도 선택한 화질과 CDN에 따라 다르다. 타임머신 표시만으로 판단하지 말고 `start.available_seconds`, 최초·최종 체크포인트, 종료 보고서와 실제 파일 길이를 대조한다. `scripts/run_recording_test.py`는 진행 감시에만 `.part`를 포함하며 최종 결과와 정리 대상에서는 제외한다.
 
 - `hls_continuity.py`는 현재 목록과 보관 목록에 겹치는 동일 복구 후보를 한 번만 요청한다. Akamai 점검은 실패하거나 성공한 주소가 교체되면 다음 정기 갱신에 다시 시도한다. 인증 오류 후 같은 주소도 재생목록 캐시를 우회한다. 미디어 HTTP 오류는 응답을 즉시 닫고, `native_backend.py`는 조회 프로세스에 요청을 쓰는 시간도 제한한다. [다중 채널 검증과 Ponytail 리뷰](worklogs/2026-12-06-multichannel-review.md)를 참고한다.
 

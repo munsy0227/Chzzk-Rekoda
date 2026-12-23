@@ -59,9 +59,12 @@ def test_inputs(kind):
     return channel_id(os.environ.get("CHANNEL_ID", "")), duration
 
 
-def recording_files(directory):
+def recording_files(directory, *, include_partial=False):
     for path in Path(directory).rglob("*"):
-        if path.suffix.lower() in MEDIA_SUFFIXES:
+        suffix = path.suffix.lower()
+        if include_partial and suffix == ".part":
+            suffix = path.with_suffix("").suffix.lower()
+        if suffix in MEDIA_SUFFIXES:
             try:
                 if path.is_file():
                     yield path, path.stat()
@@ -261,7 +264,9 @@ def monitor_recording(duration_seconds, stall_seconds, output_dir, config_path,
             if now >= next_janitor:
                 prune_recordings(output_dir, time.time())
                 next_janitor = now + janitor_interval
-            latest = max((stat.st_mtime for _, stat in recording_files(output_dir)), default=None)
+            # Unsplit recordings keep .part until the recorder shuts down.
+            active = recording_files(output_dir, include_partial=True)
+            latest = max((stat.st_mtime for _, stat in active), default=None)
             inactive = now - started if latest is None else max(0, time.time() - latest)
             if inactive > stall_seconds:
                 error("stalled", seconds=int(inactive))
