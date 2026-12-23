@@ -6,6 +6,10 @@ Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under 
 
 ## 2026-12-23
 
+### Protect the final segment and preserve frames across HEVC file splits
+
+H.264, HEVC, AV1 and VP9 transcoding now use a 2 MiB Streamlink input buffer to reduce the risk of a truncated final segment. Warnings distinguish failed stop requests from shutdown timeouts. Stream copy and shutdown deadlines are unchanged. Files split during libx265 encoding can now be played independently without losing leading frames. Linux tests checked shutdown with slow encoders and frame counts in individual TS and MKV files.
+
 ### Show channel portraits when the original exceeds 2 MiB
 
 Channel search and the saved channel list now request a 120×120 thumbnail first and try the original once if the thumbnail fails. We verified name search, ID lookup and list icons on Linux. Windows and macOS remain untested.

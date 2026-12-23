@@ -765,13 +765,14 @@ class RecordingProcessSandbox:
             if self.stop_file is None:
                 raise OSError('Stop control unavailable')
             self.stop_file.touch(mode=0o600, exist_ok=True)
-            await asyncio.wait_for(asyncio.shield(process.wait()),
-                                   timeout=STREAMLINK_COOPERATIVE_STOP_SECONDS)
-            return
+            try:
+                await asyncio.wait_for(asyncio.shield(process.wait()),
+                                       timeout=STREAMLINK_COOPERATIVE_STOP_SECONDS)
+                return
+            except asyncio.TimeoutError:
+                logger.warning(tr('record.stream_stop_timeout', channel_name=self.channel_name))
         except OSError:
             logger.warning(tr('record.stream_stop_request_failed', channel_name=self.channel_name))
-        except asyncio.TimeoutError:
-            logger.warning(tr('record.stream_stop_timeout', channel_name=self.channel_name))
         self.record_output_error('forced_stop')
         await terminate_process(process, f'streamlink [{self.channel_name}/{self.channel_id}]',
                                 timeout=STREAMLINK_SHUTDOWN_TIMEOUT_SECONDS - STREAMLINK_COOPERATIVE_STOP_SECONDS)
@@ -2558,6 +2559,9 @@ async def record_stream(
                             # retry a timed-out download before forwarding any
                             # partial HLS data to ffmpeg.
                         ]
+                        # Limit the queued input a slow encoder must drain before shutdown.
+                        if enable_h264 or enable_hevc or enable_av1 or recording_format == "webm":
+                            streamlink_cmd.extend(["--ringbuffer-size", "2M"])
 
                         stream_process = await active_attempt.start_streamlink(
                             streamlink_cmd, cookies
@@ -2650,32 +2654,7 @@ async def record_stream(
                                     ]
                                 )
 
-                            if encoder == "libx265":
-                                x265_params = (
-                                    "rc-lookahead=20:b-adapt=2:bframes=3:scenecut=40"
-                                )
-                                encoding_args = [
-                                    "-c:v",
-                                    "libx265",
-                                    "-preset",
-                                    preset,
-                                    "-b:v",
-                                    bitrate,
-                                    "-maxrate",
-                                    max_bitrate,
-                                    "-bufsize",
-                                    bufsize,
-                                    "-tune",
-                                    "zerolatency",
-                                    "-tag:v",
-                                    "hvc1",
-                                    "-x265-params",
-                                    x265_params,
-                                    "-c:a",
-                                    "copy",
-                                ]
-
-                            elif encoder == "hevc_nvenc":
+                            if encoder == "hevc_nvenc":
                                 encoding_args = [
                                     "-c:v",
                                     "hevc_nvenc",
@@ -2778,6 +2757,9 @@ async def record_stream(
                                 x265_params = (
                                     "rc-lookahead=20:b-adapt=2:bframes=3:scenecut=40"
                                 )
+                                if split_seconds > 0:
+                                    # Each file must decode without frames from the previous segment.
+                                    x265_params += ":open-gop=0"
                                 encoding_args = [
                                     "-c:v",
                                     "libx265",

@@ -63,7 +63,7 @@ class StopControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(replacement.stop_file.parent.exists())
 
     async def test_request_write_failure_and_timeout_fail_report_once(self):
-        for failure in ('write', 'timeout', 'directory'):
+        for failure in ('write', 'write_timeout', 'timeout', 'directory'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 report_path = Path(directory) / 'report.jsonl'
                 report = ContinuityReport(report_path)
@@ -75,8 +75,9 @@ class StopControlTests(unittest.IsolatedAsyncioTestCase):
                         stack.enter_context(patch.object(recorder.tempfile, 'TemporaryDirectory',
                                                          side_effect=OSError('secret')))
                     sandbox = recorder.RecordingProcessSandbox('fixture', 'test')
-                    if failure == 'write':
-                        stack.enter_context(patch.object(Path, 'touch', side_effect=OSError('secret')))
+                    if failure in ('write', 'write_timeout'):
+                        error = TimeoutError if failure == 'write_timeout' else OSError
+                        stack.enter_context(patch.object(Path, 'touch', side_effect=error('secret')))
                     process = Mock(returncode=None)
 
                     async def wait():
@@ -97,6 +98,9 @@ class StopControlTests(unittest.IsolatedAsyncioTestCase):
                     sandbox.record_output_error('forced_stop')
                     await sandbox.cleanup()
                     self.assertEqual(fallback.await_count, 1)
+                    message = ('record.stream_stop_timeout' if failure == 'timeout'
+                               else 'record.stream_stop_request_failed')
+                    recorder.logger.warning.assert_any_call(recorder.tr(message, channel_name='fixture'))
                 report.finish(True)
                 rows = [json.loads(line) for line in report_path.read_text().splitlines()]
                 errors = [row for row in rows if row['kind'] == 'output_error']
@@ -104,6 +108,43 @@ class StopControlTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(errors[0]['category'], 'forced_stop')
                 self.assertNotIn('secret', report_path.read_text())
                 self.assertFalse(summarize(report_path.read_text().splitlines())['passed'])
+
+    async def test_transcode_buffer_and_independent_hevc_segments(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            for name, value in (
+                ('shutdown_event', asyncio.Event()), ('logger', Mock()),
+                ('load_config_async', AsyncMock(return_value={})),
+                ('get_session_cookies', AsyncMock(return_value={})),
+                ('get_live_info', AsyncMock(return_value=('OPEN', {'liveId': 1}))),
+                ('prepare_recording_quality', AsyncMock(return_value={'stream': 'best', 'filters': []})),
+            ):
+                stack.enter_context(patch.object(recorder, name, value))
+            for name in ('resolve_av1_settings_for_recording', 'resolve_hevc_settings_for_recording',
+                         'resolve_h264_settings'):
+                stack.enter_context(patch.object(recorder, name, AsyncMock(side_effect=lambda settings, *_: settings)))
+            launch = stack.enter_context(patch.object(recorder.RecordingProcessSandbox, 'start_streamlink'))
+            encode = stack.enter_context(patch.object(
+                recorder.RecordingProcessSandbox, 'start_ffmpeg', side_effect=asyncio.CancelledError))
+            for mode, split in (('copy', 0), ('h264', 0), ('hevc', 0), ('hevc', 5), ('av1', 0), ('webm', 0)):
+                with self.subTest(mode=mode, split=split):
+                    launch.reset_mock()
+                    encode.reset_mock()
+                    await asyncio.wait_for(recorder.record_stream(
+                        dict(id='test', name='fixture', output_dir=directory), {}, None,
+                        0, 1, Path('ffmpeg'), 2, {'enable': mode == 'hevc'}, {'enable': mode == 'av1'},
+                        'webm' if mode == 'webm' else 'ts', split, {'enable': mode == 'h264'},
+                    ), timeout=5)
+                    launch.assert_awaited_once()
+                    encode.assert_awaited_once()
+                    command = launch.await_args.args[0]
+                    if mode == 'copy':
+                        self.assertNotIn('--ringbuffer-size', command)
+                    else:
+                        self.assertEqual(command[command.index('--ringbuffer-size') + 1], '2M')
+                    if mode == 'hevc':
+                        command = encode.await_args.args[0]
+                        params = command[command.index('-x265-params') + 1]
+                        self.assertEqual('open-gop=0' in params.split(':'), bool(split))
 
     async def test_ffmpeg_corruption_is_reported_without_raw_lines_or_duplicates(self):
         with tempfile.TemporaryDirectory() as directory:
