@@ -3,6 +3,8 @@ name = "chzzk-rekoda"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
+license = "GPL-3.0-only"
+license-files = ["LICENSE", "NOTICE-MIT"]
 requires-python = ">=3.12"
 dependencies = [
     "aiofiles",

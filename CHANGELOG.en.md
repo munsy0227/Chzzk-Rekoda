@@ -4,6 +4,12 @@
 
 Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under its date. This history starts with the changes included in the current dev → main merge. Detailed evidence is in `.ai/worklogs/`.
 
+## 2026-12-23
+
+### Switch to GPL-3.0-only
+
+GPL-3.0-only applies to the program as a whole from this change onward. The MIT notice for earlier releases remains in `NOTICE-MIT`. Verified the Python and Rust package metadata and the separate OFL notice for the fonts.
+
 ## 2026-12-06
 
 ### Fix redirected Rust installer logs on Windows

@@ -494,7 +494,9 @@ Go to [Issues](https://github.com/munsy0227/Chzzk-Rekoda/issues) and describe th
 
 ## Disclaimer and Notes
 
-- This program is open-source software distributed under the **MIT License**.
+- Starting with the changes of December 23, 2026, the program as a whole is distributed under [GNU GPL version 3](LICENSE) only (`GPL-3.0-only`).
+- Versions previously distributed under MIT remain under MIT. The [MIT copyright and permission notice](NOTICE-MIT) for the original code is preserved.
+- Third-party components retain their own licenses. The bundled Noto Sans CJK font is licensed under the [SIL Open Font License 1.1](font/02_NotoSansCJK-TTF-VF/LICENSE).
 - The software is provided **"AS IS"**, and all legal responsibility for any results caused by using the program belongs solely to **the user**.
 - **Recorded videos may not be used without permission outside private use and the scope designated by the streamer, and all responsibility for video use belongs to the user who recorded them.**
 - **Uploading an entire video, whether public or private, violates copyright law**, and the copyright holder may file a lawsuit.
