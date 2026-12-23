@@ -123,7 +123,14 @@ class Images(QObject):
         if url in self.pending:
             return
         self.pending.add(url)
-        request = QNetworkRequest(QUrl(url))
+        source = QUrl(url)
+        # Full-size channel portraits can exceed the 2 MiB download limit.
+        if source.host() == "nng-phinf.pstatic.net" and not source.hasQuery():
+            source.setQuery("type=f120_120")
+        self._download(url, source)
+
+    def _download(self, url, source):
+        request = QNetworkRequest(source)
         request.setTransferTimeout(8000)
         request.setAttribute(
             QNetworkRequest.Attribute.RedirectPolicyAttribute,
@@ -140,15 +147,18 @@ class Images(QObject):
 
         def finish():
             read()
-            self.pending.discard(url)
-            if reply.error() == QNetworkReply.NetworkError.NoError:
-                pixmap = image_from_bytes(data, 96)
-                if not pixmap.isNull():
-                    if len(self.cache) >= 256:
-                        self.cache.pop(next(iter(self.cache)))
-                    self.cache[url] = pixmap
-                    self.ready.emit(url, pixmap)
+            success = reply.error() == QNetworkReply.NetworkError.NoError
             reply.deleteLater()
+            pixmap = image_from_bytes(data, 96) if success else QPixmap()
+            if pixmap.isNull() and source != QUrl(url):
+                self._download(url, QUrl(url))
+                return
+            self.pending.discard(url)
+            if not pixmap.isNull():
+                if len(self.cache) >= 256:
+                    self.cache.pop(next(iter(self.cache)))
+                self.cache[url] = pixmap
+                self.ready.emit(url, pixmap)
 
         reply.readyRead.connect(read)
         reply.finished.connect(finish)

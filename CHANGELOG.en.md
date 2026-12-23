@@ -6,6 +6,10 @@ Dates use Korea time (Asia/Seoul), newest first. Add one entry per commit under 
 
 ## 2026-12-23
 
+### Show channel portraits when the original exceeds 2 MiB
+
+Channel search and the saved channel list now request a 120×120 thumbnail first and try the original once if the thumbnail fails. We verified name search, ID lookup and list icons on Linux. Windows and macOS remain untested.
+
 ### Fix recording progress checks and TS previews
 
 Fixed false stall reports for unsplit recordings and missing previews for short TS files. Documented how quality affects the available history when recording the previous hour. Verified Python-only and Rust-enabled tests and GUI previews on Linux. CI runs separate Windows and macOS installer checks.
